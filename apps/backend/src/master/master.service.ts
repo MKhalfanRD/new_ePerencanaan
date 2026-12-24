@@ -13,6 +13,15 @@ import {
   pastikanPemaketan,
 } from './pemaketan-baku';
 
+export interface KategoriPaketInput {
+  kegiatanId?: string;
+  name?: string;
+  jenis?: string;
+  raro?: number | null;
+  rairo?: number | null;
+  rroiro?: number | null;
+}
+
 @Injectable()
 export class MasterService {
   constructor(private prisma: PrismaService) {}
@@ -266,7 +275,7 @@ export class MasterService {
 
   // Kolom tambahan suatu field = item di SECTION YANG SAMA yang
   // conditionItemId-nya = key field itu (kondisi lintas section, mis.
-  // Valuasi <- Kategori Proyek, bukan kolom tambahan & tidak ikut terhapus).
+  // Kinerja <- Kategori Paket, bukan kolom tambahan & tidak ikut terhapus).
   private async kolomTambahan(itemId: string): Promise<string[]> {
     const item = await this.prisma.formItem.findUniqueOrThrow({
       where: { id: itemId },
@@ -305,6 +314,7 @@ export class MasterService {
         optionSource: dto.optionSource,
         optionParentKey: dto.optionParentKey,
         rasio: dto.rasio,
+        indikator: dto.indikator,
         subLabels: dto.subLabels,
       },
     });
@@ -358,6 +368,7 @@ export class MasterService {
         optionSource: dto.optionSource,
         optionParentKey: dto.optionParentKey,
         rasio: dto.rasio,
+        indikator: dto.indikator,
         subLabels: dto.subLabels,
       },
     });
@@ -479,6 +490,7 @@ export class MasterService {
                       optionSource: i.optionSource,
                       optionParentKey: i.optionParentKey,
                       rasio: i.rasio ?? undefined,
+                      indikator: i.indikator ?? undefined,
                       subLabels: i.subLabels ?? undefined,
                       options: {
                         create: i.options.map((o) => ({
@@ -761,7 +773,7 @@ export class MasterService {
     return this.prisma.rO.update({ where: { id }, data });
   }
 
-  // ========== KATEGORI PROYEK (per kegiatan) ==========
+  // ========== KATEGORI PAKET (per kegiatan) ==========
   getKategoriProyek(kegiatanId?: string) {
     return this.prisma.kategoriProyek.findMany({
       where: kegiatanId ? { kegiatanId } : undefined,
@@ -783,36 +795,58 @@ export class MasterService {
     if (sama) throw new BadRequestException(`Kategori "${name}" sudah ada di kegiatan ini`);
     return name;
   }
-  async createKategoriProyek(dto: { kegiatanId?: string; name?: string }) {
+  /** Status & standar rasio; yang tidak dikirim tidak diubah, kosong = belum ditetapkan. */
+  private isianKategori(dto: KategoriPaketInput) {
+    if (dto.jenis !== undefined && !['UTAMA', 'PENDUKUNG'].includes(dto.jenis))
+      throw new BadRequestException('Status kategori harus Utama atau Pendukung');
+    const standar = (label: string, v: unknown) => {
+      if (v === undefined) return undefined;
+      if (v === null || v === '') return null;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0)
+        throw new BadRequestException(`Standar ${label} harus angka lebih dari 0, atau dikosongkan`);
+      return n;
+    };
+    return {
+      jenis: dto.jenis,
+      raro: standar('RARO', dto.raro),
+      rairo: standar('RAIRO', dto.rairo),
+      rroiro: standar('RROIRO', dto.rroiro),
+    };
+  }
+  async createKategoriProyek(dto: KategoriPaketInput) {
     const kegiatanId = dto.kegiatanId ?? '';
     const name = await this.cekKategori(kegiatanId, dto.name);
-    // Kode dibuat sekali dari nama & tidak berubah saat nama diganti.
-    const dasar =
-      name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 50) || 'kategori';
-    let kode = dasar;
-    for (let n = 2; await this.prisma.kategoriProyek.findFirst({ where: { kegiatanId, kode } }); n++)
-      kode = `${dasar}_${n}`;
-    const terakhir = await this.prisma.kategoriProyek.aggregate({
+    const isian = this.isianKategori(dto);
+    const ada = await this.prisma.kategoriProyek.findMany({
       where: { kegiatanId },
-      _max: { order: true },
+      select: { kode: true, order: true },
     });
+    // Kode dibuat sekali (7691.K.14 dst.) & tidak berubah saat nama diganti.
+    const nomor = ada.map((k) => Number(k.kode.match(/\.K\.(\d+)$/)?.[1] ?? 0));
     return this.prisma.kategoriProyek.create({
-      data: { kegiatanId, kode, name, order: (terakhir._max.order ?? -1) + 1 },
+      data: {
+        kegiatanId,
+        kode: `${kegiatanId}.K.${Math.max(0, ...nomor) + 1}`,
+        name,
+        order: Math.max(-1, ...ada.map((k) => k.order)) + 1,
+        ...isian,
+      },
     });
   }
-  async updateKategoriProyek(id: string, dto: { name?: string }) {
+  async updateKategoriProyek(id: string, dto: KategoriPaketInput) {
     const lama = await this.prisma.kategoriProyek.findUniqueOrThrow({ where: { id } });
-    const name = await this.cekKategori(lama.kegiatanId, dto.name, id);
-    return this.prisma.kategoriProyek.update({ where: { id }, data: { name } });
+    const name = await this.cekKategori(lama.kegiatanId, dto.name ?? lama.name, id);
+    return this.prisma.kategoriProyek.update({
+      where: { id },
+      data: { name, ...this.isianKategori(dto) },
+    });
   }
   async deleteKategoriProyek(id: string) {
-    const k = await this.prisma.kategoriProyek.findUniqueOrThrow({ where: { id } });
-    const dipakai = await this.prisma.proyekFormValue.count({
-      where: { valueText: k.kode, item: { key: 'kategoriProyek' } },
-    });
+    const dipakai = await this.prisma.paket.count({ where: { kategoriId: id, deletedAt: null } });
     if (dipakai > 0)
       throw new BadRequestException(
-        `Kategori ini sudah dipakai ${dipakai} proyek, jadi tidak bisa dihapus.`,
+        `Kategori ini sudah dipakai ${dipakai} paket, jadi tidak bisa dihapus.`,
       );
     await this.prisma.kategoriProyek.delete({ where: { id } });
     return { message: 'Kategori berhasil dihapus' };

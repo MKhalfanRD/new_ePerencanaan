@@ -90,6 +90,8 @@ interface ParsedPaketRow {
   sheet: string;
   /** Dari kolom header "Tahun" (dicari lewat nama, posisi bebas). */
   tahun: number;
+  /** Dari kolom opsional "KategoriPaket" (kode/nama, posisi bebas). */
+  kategoriPaket?: string;
   // --- Proyek (carry-forward) ---
   kodeProyek: string;
   namaProyek: string;
@@ -386,6 +388,7 @@ export class ImportService {
     cells: any[],
     excelRowNumber: number,
     kolomTahun: number,
+    kolomKategori: number,
     sheet: string,
   ): ParsedPaketRow | null {
     const get = (col: number) => cells[col - 1];
@@ -414,6 +417,7 @@ export class ImportService {
       excelRowNumber,
       sheet,
       tahun: num(cells[kolomTahun]) ?? 0,
+      kategoriPaket: str(cells[kolomKategori]) || undefined,
       kodeProyek: cleanCode(get(COL.kodeProyek)),
       namaProyek: str(get(COL.namaProyek)),
       kdBalai: num(get(COL.kdBalai)) ?? null,
@@ -475,6 +479,18 @@ export class ImportService {
     };
   }
 
+  /** Cari Kategori Paket kegiatan lewat kode ("7691.K.1" / "K.1") atau nama. */
+  private async pencariKategori() {
+    const semua = await this.prisma.kategoriProyek.findMany();
+    const rapi = (s: string) => s.trim().toLowerCase();
+    return (kegiatanId: string, teks: string) =>
+      semua.find(
+        (k) =>
+          k.kegiatanId === kegiatanId &&
+          [k.kode, k.kode.replace(`${kegiatanId}.`, ''), k.name].some((x) => rapi(x) === rapi(teks)),
+      )?.id;
+  }
+
   /** Baris valid untuk diimport? Kalau tidak, catat alasannya. */
   private cekBaris(r: ParsedPaketRow, errors: ImportError[]): boolean {
     const gagal = (reason: string) => {
@@ -509,6 +525,9 @@ export class ImportService {
       throw new BadRequestException(
         `Sheet "${sheet}": kolom "Tahun" tidak ditemukan. Tambahkan kolom Tahun (mis. di paling kanan).`,
       );
+    const kolomKategori = rawRows[headerIdx].findIndex(
+      (c) => str(c).toLowerCase().replace(/\s+/g, '') === 'kategoripaket',
+    );
     const hasil: ParsedPaketRow[] = [];
     // State carry-forward blok Proyek (cuma terisi di baris pertama grup)
     let current: Pick<
@@ -530,7 +549,7 @@ export class ImportService {
       const excelRowNumber = headerIdx + 2 + i;
       if (!row || row.every((c) => c === null || c === '')) return; // baris kosong total
 
-      const parsed = this.cellsToPaketRow(row, excelRowNumber, kolomTahun, sheet);
+      const parsed = this.cellsToPaketRow(row, excelRowNumber, kolomTahun, kolomKategori, sheet);
       if (!parsed) {
         parseErrors.push({
           excelRowNumber,
@@ -736,6 +755,19 @@ export class ImportService {
       );
     if (sheetDilewati.length)
       info.push(`Sheet dilewati (bukan tabel data): ${sheetDilewati.join(', ')}.`);
+
+    const cariKategori = await this.pencariKategori();
+    const asing = [
+      ...new Set(
+        parsedRows
+          .filter((r) => r.kategoriPaket && !cariKategori(r.kdKegiatan, r.kategoriPaket))
+          .map((r) => `"${r.kategoriPaket}" (kegiatan ${r.kdKegiatan})`),
+      ),
+    ];
+    if (asing.length)
+      info.push(
+        `Kategori paket tidak ditemukan di Master Data: ${asing.join(', ')}. Paketnya tetap masuk tanpa kategori; pilih kategorinya di tab Pemaketan.`,
+      );
 
     // ===== Deteksi Balai — cocokkan dulu via KdBalai (id persis), baru fallback fuzzy nama =====
     const groups = this.groupRows(parsedRows);
@@ -1205,6 +1237,7 @@ export class ImportService {
       return found?.id;
     };
 
+    const cariKategori = await this.pencariKategori();
     const provinsiId = new Map(
       (await this.prisma.wilayahProvince.findMany({ select: { id: true, name: true } })).map(
         (p) => [namaProvinsi(p.name), p.id],
@@ -1247,6 +1280,9 @@ export class ImportService {
           kodePaket: row.kodePaket || undefined,
           name: row.namaPaket,
           roId,
+          kategoriId: row.kategoriPaket
+            ? cariKategori(row.kdKegiatan, row.kategoriPaket)
+            : undefined,
           jenis: row.jenisPaket as any,
           masaPelaksanaan: row.masaLaksana as any,
           dokLingStatus: row.dokLing,

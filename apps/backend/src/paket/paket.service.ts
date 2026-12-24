@@ -20,9 +20,12 @@ import {
 } from '../common/kode-generator';
 import { paketFormValueRows } from '../common/form-value-rows';
 import { paketRingkasDb } from '../proyek/form-skor';
+import { cekIndikatorPaket } from '../proyek/indikator';
+import { cekTaggingPaket, fieldTagging, isianTersimpan, nilaiProyek } from './tagging';
 import {
   cekAksesPaket,
   cekIsianPaket,
+  cekKategoriKegiatan,
   cekRoKegiatan,
   cekSaldo,
   kolomPaket,
@@ -42,6 +45,7 @@ export const paketDetailInclude = {
     },
   },
   satker: { select: { id: true, name: true } },
+  kategori: true,
   indikatorRo: {
     include: { indikatorRo: { include: { satuanList: { include: { satuan: true } } } } },
     orderBy: { order: 'asc' as const },
@@ -56,6 +60,7 @@ export const paketDetailInclude = {
 };
 
 const ringkasInclude = {
+  kategori: true,
   ro: { select: { satuan: { select: { name: true } } } },
   indikatorRo: { select: { satuan: true } },
   alokasi: {
@@ -98,6 +103,23 @@ export class PaketService {
     cekSaldo(proyek, [...lain.flatMap(paketRingkasDb), ...(await ringkasIsian(tx, dto as CreatePaketDto))]);
   }
 
+  /** Tagging paket wajib ada di isian proyek. */
+  private async cekTagging(
+    tx: Prisma.TransactionClient,
+    proyek: { id: string; kegiatanId: string | null },
+    paket: { name: string; formValues?: CreatePaketDto['formValues'] },
+    paketId?: string,
+  ) {
+    if (!paket.formValues?.length) return;
+    const include = { item: true, option: true };
+    const [fields, isian, lama] = await Promise.all([
+      fieldTagging(tx, proyek.kegiatanId),
+      tx.proyekFormValue.findMany({ where: { proyekId: proyek.id }, include }),
+      paketId ? tx.paketFormValue.findMany({ where: { paketId }, include }) : [],
+    ]);
+    await cekTaggingPaket(tx, fields, nilaiProyek(proyek, isianTersimpan(isian)), paket, isianTersimpan(lama));
+  }
+
   async create(dto: CreatePaketDto, user?: any) {
     const proyek = await this.prisma.proyek.findUnique({
       where: { id: dto.proyekId },
@@ -118,6 +140,9 @@ export class PaketService {
 
     const result = await this.prisma.$transaction(async (tx) => {
       await cekRoKegiatan(tx, proyek.kegiatanId, [dto.roId]);
+      await cekKategoriKegiatan(tx, proyek.kegiatanId, [dto.kategoriId]);
+      await this.cekTagging(tx, proyek, dto);
+      await cekIndikatorPaket(tx, proyek.kegiatanId, dto);
       dto.satkerId = await satkerPaket(tx, user, proyek.balaiId, dto.satkerId);
       await this.cekSaldoProyek(tx, proyek, dto);
       await cekSaldoKegiatan(tx, proyek.kegiatanId, [], dto.alokasi ?? []);
@@ -181,6 +206,7 @@ export class PaketService {
       name: paket.name,
       roId: paket.roId,
       satkerId: paket.satkerId ?? undefined,
+      kategoriId: paket.kategoriId ?? undefined,
       lokasiRo: paket.lokasiRo,
       tahunMulai: paket.tahunMulai ?? undefined,
       tahunSelesai: paket.tahunSelesai ?? undefined,
@@ -206,6 +232,9 @@ export class PaketService {
 
     const updated = await this.prisma.$transaction(async (tx) => {
       await cekRoKegiatan(tx, paket.proyek.kegiatanId, [isian.roId]);
+      await cekKategoriKegiatan(tx, paket.proyek.kegiatanId, [isian.kategoriId]);
+      await this.cekTagging(tx, paket.proyek, isian, id);
+      await cekIndikatorPaket(tx, paket.proyek.kegiatanId, isian);
       isian.satkerId = await satkerPaket(tx, user, paket.proyek.balaiId, isian.satkerId);
       if (dto.alokasi !== undefined) {
         await this.cekSaldoProyek(tx, paket.proyek, isian, id);

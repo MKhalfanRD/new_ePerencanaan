@@ -27,11 +27,11 @@ import {
   kondisiTerpenuhi,
   rincianSkor,
   RincianTab,
-  RingkasPaket,
+  RingkasKategori,
   RasioConfig,
-  ringkasPaket,
+  ringkasPerKategori,
   paketRingkasDb,
-  hitungRasio,
+  porsiRasio,
 } from './form-skor';
 import { LINTAS_KEGIATAN, roleEfektif } from '../auth/role';
 import { LABEL_STATUS, STATUS_TERKUNCI, cekBolehUbah, pemeriksa, wajibCatatan } from './alur-status';
@@ -39,6 +39,7 @@ import { Perubahan, catatRiwayat, potretProyek } from './riwayat';
 import { PeriksaDto, PutuskanDto, QueryPemeriksaanDto } from './dto/pemeriksaan.dto';
 import {
   cekIsianPaket,
+  cekKategoriKegiatan,
   cekRoKegiatan,
   cekSaldo,
   kolomPaket,
@@ -46,11 +47,20 @@ import {
   ringkasIsian,
   satkerPaket,
 } from '../paket/paket-data';
+import {
+  cekTaggingDihapus,
+  cekTaggingPaket,
+  fieldTagging,
+  isianTersimpan,
+  nilaiProyek,
+} from '../paket/tagging';
+import { cekIndikatorPaket, cekIndikatorProyek, KonfigIndikator, PaketSkor, porsiKelompok } from './indikator';
 import { PreviewSkorDto, FormValueDto } from './dto/preview-skor.dto';
 
 
 // Data paket utk rasio Valuasi & saldo (lihat paketRingkasDb).
 const paketRingkasInclude = {
+  kategori: true,
   ro: { select: { satuan: { select: { name: true } } } },
   indikatorRo: { select: { satuan: true } },
   alokasi: {
@@ -63,6 +73,18 @@ const paketRingkasInclude = {
     },
   },
 } satisfies Prisma.PaketInclude;
+
+const paketSkorDb = (p: {
+  kategori: PaketSkor['kategori'];
+  formValues: (Parameters<typeof storedValue>[0] & { item: { key: string } })[];
+}): PaketSkor => ({
+  kategori: p.kategori,
+  nilai: Object.fromEntries(p.formValues.map((f) => [f.item.key, storedValue(f)])),
+});
+
+/** Disetujui & rinciannya sudah tersimpan = skor tidak dihitung ulang. */
+const skorTerkunci = (p: { status: string; rincianSkor?: unknown }) =>
+  p.status === 'APPROVED' && p.rincianSkor != null;
 
 /** Akun Balai/Satker: proyek selalu di balainya sendiri. */
 const balaiAkun = (user: any, balaiId?: number) =>
@@ -93,6 +115,7 @@ const proyekInclude = Prisma.validator<Prisma.ProyekInclude>()({
         },
       },
       satker: { select: { id: true, name: true } },
+      kategori: true,
       indikatorRo: {
         include: {
           indikatorRo: { include: { satuanList: { include: { satuan: true } } } },
@@ -226,19 +249,23 @@ export class ProyekService {
     tx: Prisma.TransactionClient,
     input: any,
     kegiatanId: string | null | undefined,
-    // Total semua paket (alokasi RENCANA) utk field RASIO — lihat
-    // ringkasPaket() di form-skor.ts.
-    paketSekarang?: RingkasPaket,
+    // Total per Kategori Paket (alokasi RENCANA) utk field RASIO — lihat
+    // ringkasPerKategori() di form-skor.ts.
+    perKategori: RingkasKategori[] = [],
     formValues?: FormValueDto[],
     // Proyek yang SUDAH ada (edit, atau recalc setelah upload) — dipakai
     // buat cek field UPLOAD ("terisi" = ada DokumenPendukung, bukan dari
     // formValues yang memang tidak pernah membawa file). undefined saat
     // proyek baru pertama kali dibuat (belum punya id, belum ada file).
     proyekIdUntukUpload?: string,
+    // Kategori + volume indikator tiap paket — skor Aset dan Kinerja.
+    paketSkor: PaketSkor[] = [],
   ): Promise<{
     skorEvaluasi: number | null;
     formValueCreates: Prisma.ProyekFormValueCreateManyProyekInput[];
     rincian?: RincianTab[];
+    /** Field aktif: isian field yang disembunyikan admin tidak ikut dihapus saat edit. */
+    itemIds?: string[];
   }> {
     if (!kegiatanId) {
       return { skorEvaluasi: null, formValueCreates: [] };
@@ -285,14 +312,16 @@ export class ProyekService {
       }
     }
 
-    // Nilai field RASIO (per key) dihitung dari total paket & rumus admin.
-    const nilaiRasio = new Map<string, number | null>();
-    const ringkas = paketSekarang;
+    // Nilai field RASIO (per key) = bagian kategori Utama yang lolos.
+    const nilaiRasio = new Map<string, number>();
     for (const i of allItems)
-      if (i.fieldType === 'RASIO' && ringkas)
-        nilaiRasio.set(i.key, hitungRasio(i.rasio as RasioConfig | null, ringkas));
+      if (i.fieldType === 'RASIO')
+        nilaiRasio.set(i.key, porsiRasio(i.rasio as RasioConfig | null, i.thresholdValue, perKategori));
+    const kodeKategori = perKategori.map((k) => k.kategori.kode);
 
     const lookup: ItemValueLookup = (key) => {
+      // Syarat "Berlaku untuk kategori paket" (mis. bagian Kinerja).
+      if (key === 'paketKategori') return kodeKategori;
       // Kolom tetap Proyek (field bawaan) — termasuk field teks seperti
       // sumberUsulanLainnya yang bisa diberi skor "jika terisi".
       if (FIXED_ITEM_KEYS.has(key) || (input && key in input))
@@ -311,6 +340,15 @@ export class ProyekService {
       key: t.key,
       label: t.label,
       bobot: t.bobot,
+      porsiIndikator: porsiKelompok(
+        t.sections.filter(bagianTampil).map((s) =>
+          s.items
+            .filter((i) => i.fieldType === 'INDIKATOR')
+            .map((i) => ({ key: i.key, indikator: i.indikator as KonfigIndikator | null })),
+        ),
+        paketSkor,
+        (key) => genericValues.get(key),
+      ),
       items: t.sections
         .filter(bagianTampil)
         .flatMap((s) => s.items)
@@ -326,8 +364,6 @@ export class ProyekService {
           fieldType: i.fieldType,
           conditionItemId: i.conditionItemId,
           conditionValue: i.conditionValue,
-          thresholdValue: i.thresholdValue,
-          operator: (i.rasio as RasioConfig | null)?.operator,
           options: i.options.map((o) => ({
             value: o.value,
             score: o.score,
@@ -349,20 +385,23 @@ export class ProyekService {
         ),
       );
 
-    return { skorEvaluasi, formValueCreates, rincian };
+    return { skorEvaluasi, formValueCreates, rincian, itemIds: allItems.map((i) => i.id) };
   }
 
   /** Preview skor evaluasi tanpa menyimpan apa pun — dipakai form Proyek
    * (create maupun edit) supaya tab Evaluasi ter-update live. */
   async previewEvaluasi(dto: PreviewSkorDto) {
-    // Total semua paket dari form (sudah dijumlah frontend).
-    const paketSekarang: RingkasPaket = {
-      A: dto.totalDana ?? 0,
-      B: dto.outputTarget ?? 0,
-      C: dto.outcomeTarget ?? 0,
-      satuanB: dto.outputUnits ?? [],
-      satuanC: dto.outcomeUnits ?? [],
-    };
+    // Total per kategori dari form (sudah dijumlah frontend); status & standar
+    // kategori tetap dibaca dari master.
+    const kiriman = dto.perKategori ?? [];
+    const paketIndikator = dto.paketIndikator ?? [];
+    const master = await this.prisma.kategoriProyek.findMany({
+      where: { id: { in: [...kiriman, ...paketIndikator].map((k) => k.kategoriId) } },
+    });
+    const perKategori = kiriman.flatMap(({ kategoriId, ...ringkas }) => {
+      const kategori = master.find((k) => k.id === kategoriId);
+      return kategori ? [{ kategori, ringkas }] : [];
+    });
 
     const kegiatanId =
       dto.kegiatanId ??
@@ -373,9 +412,10 @@ export class ProyekService {
       this.prisma,
       dto,
       kegiatanId,
-      paketSekarang,
+      perKategori,
       dto.formValues,
       dto.proyekId,
+      paketIndikator.map((p) => ({ kategori: master.find((k) => k.id === p.kategoriId), nilai: p.nilai })),
     );
 
     return { skorEvaluasi, rincian: rincian ?? [] };
@@ -414,19 +454,33 @@ export class ProyekService {
       const proyekPart = kodeProyek.slice(2);
 
       await cekRoKegiatan(tx, kegiatanId, (dto.paket ?? []).map((p) => p.roId));
+      await cekKategoriKegiatan(tx, kegiatanId, (dto.paket ?? []).map((p) => p.kategoriId));
+      const fields = dto.paket?.length ? await fieldTagging(tx, kegiatanId) : [];
+      for (const p of dto.paket ?? [])
+        await cekTaggingPaket(tx, fields, nilaiProyek(dto, dto.formValues), p);
+      await cekIndikatorProyek(tx, kegiatanId, dto.formValues);
+      for (const p of dto.paket ?? []) await cekIndikatorPaket(tx, kegiatanId, p);
       for (const p of dto.paket ?? [])
         p.satkerId = await satkerPaket(tx, user, dto.balaiId, p.satkerId);
       // Anggaran semua paket, volume paket UTAMA — rasio Valuasi & saldo.
       const ringkasan = (await Promise.all((dto.paket ?? []).map((p) => ringkasIsian(tx, p)))).flat();
       cekSaldo(dto, ringkasan);
       await cekSaldoKegiatan(tx, kegiatanId, [], (dto.paket ?? []).flatMap((p) => p.alokasi ?? []));
-      const paketSekarang = ringkasPaket(ringkasan);
+      const perKategori = ringkasPerKategori(ringkasan);
+      const kategoriPaket = await tx.kategoriProyek.findMany({
+        where: { id: { in: (dto.paket ?? []).flatMap((p) => p.kategoriId ?? []) } },
+      });
       const { skorEvaluasi, formValueCreates } = await this.hitungEvaluasi(
         tx,
         dto,
         kegiatanId,
-        paketSekarang,
+        perKategori,
         dto.formValues,
+        undefined,
+        (dto.paket ?? []).map((p) => ({
+          kategori: kategoriPaket.find((k) => k.id === p.kategoriId),
+          nilai: Object.fromEntries((p.formValues ?? []).map((f) => [f.key, f.value])),
+        })),
       );
 
       const paketValues = await Promise.all(
@@ -702,12 +756,14 @@ export class ProyekService {
 
     // Form kegiatan bisa diubah admin kapan saja — skor selalu mengikuti
     // form yang sekarang; kalau beda dari yang tersimpan, simpan yang baru.
-    const hasil = await this.hitungTersimpan(id);
-    const tersimpan = proyek.skorEvaluasi == null ? null : Number(proyek.skorEvaluasi);
-    if (hasil && hasil.skorEvaluasi !== tersimpan) {
-      await this.prisma.proyek.update({ where: { id }, data: { skorEvaluasi: hasil.skorEvaluasi } });
-      proyek.skorEvaluasi = hasil.skorEvaluasi;
-      await this.invalidateCache(id);
+    // Proyek Disetujui: skornya terkunci begitu rinciannya tersimpan.
+    if (!skorTerkunci(proyek)) {
+      const hasil = await this.hitungTersimpan(id);
+      const tersimpan = proyek.skorEvaluasi == null ? null : Number(proyek.skorEvaluasi);
+      if (hasil && (hasil.skorEvaluasi !== tersimpan || proyek.status === 'APPROVED')) {
+        Object.assign(proyek, await this.simpanSkor(id, hasil));
+        await this.invalidateCache(id);
+      }
     }
 
     await this.redis.set(cacheKey, proyek, 300);
@@ -818,6 +874,7 @@ export class ProyekService {
     if (dto.hasil === 'SETUJU') {
       if (!['DIAJUKAN', 'DIPERIKSA'].includes(proyek.status))
         throw new BadRequestException('Hanya proyek Diajukan/Diperiksa yang bisa disetujui');
+      await this.recalcSkorEvaluasi(id); // skor terakhir, terkunci selama Disetujui
       return this.ubahStatus(id, user, 'APPROVED', 'SETUJU', dto.catatan);
     }
     if (!['DIAJUKAN', 'DIPERIKSA', 'APPROVED'].includes(proyek.status))
@@ -927,8 +984,9 @@ export class ProyekService {
         paket: {
           where: { deletedAt: null },
           orderBy: { createdAt: Prisma.SortOrder.asc },
-          include: paketRingkasInclude,
+          include: { ...paketRingkasInclude, formValues: { include: { item: true, option: true } } },
         },
+        formValues: { include: { item: true, option: true } },
       },
     });
     if (!proyek) throw new NotFoundException('Proyek tidak ditemukan');
@@ -942,20 +1000,34 @@ export class ProyekService {
 
     // Kegiatan terkunci setelah proyek dibuat; data lama tanpa kegiatan boleh diisi sekali.
     const kegiatanId = proyek.kegiatanId ?? kegiatanAkun(user, dto.kegiatanId) ?? null;
-    // Total SEMUA paket & tahun (alokasi RENCANA) — rasio Valuasi.
-    const paketSekarang = ringkasPaket(proyek.paket.flatMap(paketRingkasDb));
+    // Total per kategori, semua tahun (alokasi RENCANA) — rasio Valuasi.
+    const perKategori = ringkasPerKategori(proyek.paket.flatMap(paketRingkasDb));
     cekSaldo({ ...proyek, ...dto }, proyek.paket.flatMap(paketRingkasDb));
+    if (proyek.paket.length) {
+      // Kolom yang tidak dikirim (undefined) tetap nilai lama.
+      const kiriman = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined));
+      await cekTaggingDihapus(
+        this.prisma,
+        await fieldTagging(this.prisma, kegiatanId),
+        nilaiProyek(proyek, isianTersimpan(proyek.formValues)),
+        nilaiProyek({ ...proyek, ...kiriman }, dto.formValues),
+        proyek.paket,
+      );
+    }
+
+    await cekIndikatorProyek(this.prisma, kegiatanId, dto.formValues);
 
     // Skor evaluasi dihitung ulang tiap kali proyek disimpan dari struktur
     // Form Proyek (Master Data) — lihat hitungEvaluasi/form-skor.ts.
     // Bukan $transaction — cuma pembacaan sebelum satu nested-write .update().
-    const { skorEvaluasi, formValueCreates } = await this.hitungEvaluasi(
+    const { skorEvaluasi, formValueCreates, itemIds } = await this.hitungEvaluasi(
       this.prisma,
       { ...proyek, ...dto },
       kegiatanId,
-      paketSekarang,
+      perKategori,
       dto.formValues,
       id,
+      proyek.paket.map(paketSkorDb),
     );
 
     const updated = await this.prisma.proyek.update({
@@ -964,7 +1036,7 @@ export class ProyekService {
         // kodeProyek sengaja tidak diikutkan — permanen sejak dibuat.
         skorEvaluasi,
         formValues: {
-          deleteMany: {},
+          deleteMany: itemIds ? { itemId: { in: itemIds } } : {},
           create: formValueCreates,
         },
         balaiId: balaiAkun(user, dto.balaiId),
@@ -1084,18 +1156,28 @@ export class ProyekService {
    * (di-upload belakangan, lihat pola staging di proyek-form-dialog.tsx). */
   /** Skor & rincian per tab proyek tersimpan — ditampilkan di tab Evaluasi detail proyek. */
   async skor(id: string, user: any) {
-    await this.findOne(id, user); // otorisasi sama dengan membuka detail
+    const proyek = await this.findOne(id, user); // otorisasi sama dengan membuka detail
+    if (skorTerkunci(proyek))
+      return {
+        skorEvaluasi: proyek.skorEvaluasi == null ? null : Number(proyek.skorEvaluasi),
+        rincian: proyek.rincianSkor,
+      };
     const hasil = await this.hitungTersimpan(id);
     return { skorEvaluasi: hasil?.skorEvaluasi ?? null, rincian: hasil?.rincian ?? [] };
   }
 
   private async recalcSkorEvaluasi(proyekId: string) {
     const hasil = await this.hitungTersimpan(proyekId);
-    if (!hasil) return;
+    if (hasil) await this.simpanSkor(proyekId, hasil);
+  }
+
+  private async simpanSkor(id: string, hasil: { skorEvaluasi: number | null; rincian?: RincianTab[] }) {
+    const data = { skorEvaluasi: hasil.skorEvaluasi, rincianSkor: hasil.rincian ?? [] };
     await this.prisma.proyek.update({
-      where: { id: proyekId },
-      data: { skorEvaluasi: hasil.skorEvaluasi },
+      where: { id },
+      data: { ...data, rincianSkor: data.rincianSkor as unknown as Prisma.InputJsonValue },
     });
+    return data;
   }
 
   /** Hitung skor dari data yang SUDAH tersimpan (paket + ProyekFormValue + DokumenPendukung). */
@@ -1106,15 +1188,15 @@ export class ProyekService {
         paket: {
           where: { deletedAt: null },
           orderBy: { createdAt: Prisma.SortOrder.asc },
-          include: paketRingkasInclude,
+          include: { ...paketRingkasInclude, formValues: { include: { item: true, option: true } } },
         },
         formValues: { include: { item: true, option: true } },
       },
     });
     if (!proyek) return;
 
-    // Total SEMUA paket & tahun (alokasi RENCANA) — rasio Valuasi.
-    const paketSekarang = ringkasPaket(proyek.paket.flatMap(paketRingkasDb));
+    // Total per kategori, semua tahun (alokasi RENCANA) — rasio Valuasi.
+    const perKategori = ringkasPerKategori(proyek.paket.flatMap(paketRingkasDb));
 
     const formValues: FormValueDto[] = proyek.formValues.map((fv) => ({
       key: fv.item.key,
@@ -1125,9 +1207,10 @@ export class ProyekService {
       this.prisma,
       proyek,
       proyek.kegiatanId,
-      paketSekarang,
+      perKategori,
       formValues,
       proyekId,
+      proyek.paket.map(paketSkorDb),
     );
   }
 

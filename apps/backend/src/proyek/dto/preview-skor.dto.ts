@@ -3,7 +3,7 @@ import {
   IsArray,
   IsBoolean,
   IsEnum,
-  IsNumber,
+  IsNumber, IsObject,
   IsOptional,
   IsString,
   ValidateNested,
@@ -25,9 +25,26 @@ export class FormValueDto {
   @ApiPropertyOptional()
   @IsOptional()
   // string[] = checkbox multi-pilih dari master.
-  value?: string | number | boolean | string[] | null;
+  // (number | null)[] = [eksisting, pengembangan] field INDIKATOR.
+  value?: string | number | boolean | string[] | (number | null)[] | null;
 
   @ApiPropertyOptional() @IsOptional() @IsString() note?: string;
+}
+
+/** Total paket 1 kategori: anggaran (A), volume RO (B) & IRO (C) komponen utama. */
+export class RingkasKategoriDto {
+  @ApiProperty() @IsString() kategoriId: string;
+  @ApiProperty() @IsNumber() A: number;
+  @ApiProperty() @IsNumber() B: number;
+  @ApiProperty() @IsNumber() C: number;
+  @ApiProperty({ type: [String] }) @IsArray() @IsString({ each: true }) satuanB: string[];
+  @ApiProperty({ type: [String] }) @IsArray() @IsString({ each: true }) satuanC: string[];
+}
+
+/** Volume indikator 1 paket — skor Aset dan Kinerja. */
+export class PaketIndikatorDto {
+  @ApiProperty() @IsString() kategoriId: string;
+  @ApiProperty() @IsObject() nilai: Record<string, unknown>;
 }
 
 /**
@@ -121,36 +138,20 @@ export class PreviewSkorDto {
   @IsString({ each: true })
   taggingDinamis?: string[];
 
-  // Dana/output/outcome paket pertama — dipakai rasio Valuasi. Opsional,
-  // kalau kosong item Valuasi tidak pernah tercentang (aman, bukan error).
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  totalDana?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  outputTarget?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  outcomeTarget?: number;
-
-  // Satuan volume RO/IRO semua paket (unik) — >1 satuan = rasio tidak
-  // dihitung karena volumenya tidak bisa dijumlah.
-  @ApiPropertyOptional({ type: [String] })
+  // Total paket per Kategori Paket — dipakai rasio Valuasi.
+  @ApiPropertyOptional({ type: [RingkasKategoriDto] })
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
-  outputUnits?: string[];
+  @ValidateNested({ each: true })
+  @Type(() => RingkasKategoriDto)
+  perKategori?: RingkasKategoriDto[];
 
-  @ApiPropertyOptional({ type: [String] })
+  @ApiPropertyOptional({ type: [PaketIndikatorDto] })
   @IsOptional()
   @IsArray()
-  @IsString({ each: true })
-  outcomeUnits?: string[];
+  @ValidateNested({ each: true })
+  @Type(() => PaketIndikatorDto)
+  paketIndikator?: PaketIndikatorDto[];
 
   @ApiPropertyOptional({ type: [FormValueDto] })
   @IsOptional()

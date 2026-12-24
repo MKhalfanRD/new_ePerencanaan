@@ -60,8 +60,9 @@ export function storedValue(fv: {
   valueNumber?: number | null;
   valueDate?: Date | null;
 }): unknown {
-  // Centang multi-pilih (master ATAU pilihan ketik sendiri) = JSON array.
-  if (fv.item.fieldType === 'CHECKBOX' && fv.valueText?.startsWith('[')) {
+  // Centang multi-pilih (master ATAU pilihan ketik sendiri) = JSON array;
+  // INDIKATOR di proyek = [eksisting, pengembangan].
+  if (['CHECKBOX', 'INDIKATOR'].includes(fv.item.fieldType) && fv.valueText?.startsWith('[')) {
     try {
       return JSON.parse(fv.valueText);
     } catch {
@@ -77,7 +78,7 @@ export function storedValue(fv: {
 }
 
 /** Baris paket_form_value utk paket ber-RO `roId` — item diambil dari tab
- * Pemaketan template kegiatan RO itu (sama cara proyek menentukan template). */
+ * Pemaketan (+ indikator Aset dan Kinerja) template kegiatan RO itu (sama cara proyek menentukan template). */
 export async function paketFormValueRows(
   tx: Prisma.TransactionClient,
   roId: string,
@@ -91,10 +92,12 @@ export async function paketFormValueRows(
   if (!ro) return [];
   const items = await tx.formItem.findMany({
     where: {
-      section: {
-        perPaket: true,
-        tab: { key: 'pemaketan', template: { kegiatanId: ro.kro.kegiatanId } },
-      },
+      section: { tab: { template: { kegiatanId: ro.kro.kegiatanId } } },
+      OR: [
+        { section: { perPaket: true, tab: { key: 'pemaketan' } } },
+        // Volume indikator tab Aset dan Kinerja diisi di paket.
+        { fieldType: 'INDIKATOR' },
+      ],
     },
     include: { options: { where: { isActive: true } } },
   });

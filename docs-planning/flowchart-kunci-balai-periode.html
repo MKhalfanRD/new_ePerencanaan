@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Flowchart: penguncian balai &amp; periode</title>
+<style>
+body{font-family:'Segoe UI',system-ui,sans-serif;margin:28px 36px;color:#231f1c;background:#fff}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 8px}
+.mut{color:#6b655f;font-size:13px}
+.box{border:1px solid #e3ddd8;border-radius:10px;padding:12px 16px;margin:10px 0;font-size:13.5px}
+.q{background:#fff4ec;border-color:#f0c9ad}
+table{border-collapse:collapse;font-size:13px;width:100%}td,th{border:1px solid #e3ddd8;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f6f3f0}
+.page{page-break-after:always}.page:last-of-type{page-break-after:auto}
+.mermaid{text-align:center;break-inside:avoid;margin:0}.mermaid svg{max-height:330px;width:auto}
+.two{display:flex;gap:16px}.two>div{flex:1;min-width:0}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body>
+<div class="page">
+<h1>Penguncian balai &amp; periode proyek</h1>
+<div class="mut">Usulan · 24 Nov 2026 · lanjutan "referensi internal proyek → paket"</div>
+<div class="box"><b>Masalah sekarang.</b> Paket mengambil dua data dari proyeknya: <b>satker</b> (harus di bawah balai proyek) dan <b>tahun</b> (harus di dalam periode proyek). Kegiatan sudah dikunci, tapi balai &amp; periode masih bisa diganti saat edit proyek tanpa pengecekan ke paket:
+<ul style="margin:6px 0 0 18px;padding:0">
+<li>Balai diganti → satker paket lama masih milik balai lama.</li>
+<li>Periode diganti → tahun paket &amp; alokasi bisa di luar periode baru.</li>
+<li>Simpan paket juga tidak memeriksa tahun terhadap periode proyek (hanya mulai ≤ selesai).</li>
+</ul></div>
+<div class="box"><b>Aturan usulan:</b> balai &amp; periode <b>tidak dikunci mati</b> seperti kegiatan. Keduanya boleh diganti <b>selama tidak ada paket yang bentrok</b>. Kalau bentrok, pilihannya dinonaktifkan di form dan server menolak dengan menyebut paket mana yang perlu dibereskan dulu.</div>
+
+<div class="two"><div><h2>A. Ganti balai (edit proyek)</h2>
+<pre class="mermaid">
+flowchart TD
+  A(["Edit proyek: ubah Balai"]) --> B{"Akun pusat/admin?"}
+  B -- "Tidak (akun Balai/Satker)" --> C["Balai sudah terkunci ke akun<br>(aturan yang ada sekarang)"]
+  B -- Ya --> D{"Ada paket yang<br>satker-nya terisi?"}
+  D -- Tidak --> E(["Balai boleh diganti"])
+  D -- Ya --> F["Dropdown Balai dinonaktifkan<br>'Terkunci: 2 paket memakai satker balai ini<br>(Paket I, Paket III)'"]
+  F --> G["Kalau tetap perlu ganti:<br>kosongkan satker di paket tsb"]
+  G --> E
+  E --> H["Isi ulang satker paket<br>dari balai baru"]
+</pre>
+
+</div><div><h2>B. Ganti periode (edit proyek)</h2>
+<pre class="mermaid">
+flowchart TD
+  P(["Edit proyek: ubah Periode"]) --> Q["Hitung rentang tahun terpakai paket:<br>min(tahun mulai/alokasi) – max(tahun selesai/alokasi)"]
+  Q --> R{"Periode baru mencakup<br>rentang itu?"}
+  R -- Ya --> S(["Periode boleh diganti"])
+  R -- Tidak --> T["Pilihan periode itu dinonaktifkan<br>'Paket II memakai tahun 2029,<br>di luar periode 2025–2028'"]
+  T --> U["Kalau tetap perlu:<br>ubah tahun paket dulu"]
+  U --> S
+</pre></div></div>
+</div>
+
+<div class="page">
+<div class="two"><div><h2>C. Simpan paket (tambah / edit)</h2>
+<pre class="mermaid">
+flowchart TD
+  K(["Simpan paket"]) --> K1{"Satker milik<br>balai proyek?"}
+  K1 -- Tidak --> K2["Ditolak (sudah ada sekarang)"]
+  K1 -- Ya --> K3{"Tahun mulai–selesai &amp; tahun alokasi<br>di dalam periode proyek?"}
+  K3 -- Tidak --> K4["Ditolak (BARU):<br>'Tahun 2029 di luar periode proyek 2025–2028'"]
+  K3 -- Ya --> K5(["Cek saldo seperti biasa → tersimpan"])
+</pre>
+
+</div><div><h2>D. Proyek baru (paket masih draft di form)</h2>
+<pre class="mermaid">
+flowchart TD
+  N(["Form proyek baru:<br>sudah ada draft paket"]) --> N1{"Balai diganti?"}
+  N1 -- Ya --> N2["Konfirmasi: 'Satker di 2 paket draft<br>akan dikosongkan'"]
+  N1 -- Tidak --> N3{"Periode diganti?"}
+  N2 --> N3
+  N3 -- "Ya, paket keluar rentang" --> N4["Pilihan periode dinonaktifkan<br>(sama seperti alur B)"]
+  N3 -- Tidak --> N5(["Simpan → server cek alur A, B, C"])
+  N4 --> N5
+</pre></div></div>
+
+<h2>Yang ikut berubah</h2>
+<table>
+<tr><th>Bagian</th><th>Perubahan</th></tr>
+<tr><td>Backend edit proyek</td><td>Tolak ganti balai kalau ada paket bersatker; tolak ganti periode kalau tahun paket keluar rentang. Pesan menyebut nama paket.</td></tr>
+<tr><td>Backend simpan paket</td><td>Tambah cek tahun paket &amp; alokasi di dalam periode proyek (dipakai juga oleh create proyek).</td></tr>
+<tr><td>Form proyek (tab Identitas)</td><td>Dropdown Balai nonaktif + keterangan; pilihan Periode yang tidak mencakup paket dinonaktifkan + keterangan.</td></tr>
+<tr><td>Import Excel</td><td>Tidak mengubah balai/periode proyek yang ada. Baris dengan tahun di luar periode proyek yang ada → baris error (sama dengan aturan C).</td></tr>
+<tr><td>Database</td><td>Tidak ada migrasi. Data lama yang sudah bentrok hanya ditandai di detail proyek ("Paket II: tahun di luar periode") sampai diperbaiki.</td></tr>
+</table>
+
+<h2>Perlu keputusan</h2>
+<div class="box q"><b>1. Longgar atau kunci mati?</b> Usulan di atas = <b>longgar</b> (boleh ganti selama tidak bentrok). Alternatif: kunci mati begitu proyek punya paket, sama seperti kegiatan — lebih sederhana tapi admin harus hapus semua paket kalau salah pilih balai/periode.</div>
+<div class="box q"><b>2. Import ke proyek yang sudah ada</b> dengan tahun di luar periode: baris error (usulan) atau periode proyek diperluas otomatis?</div>
+</div>
+<script>mermaid.initialize({ startOnLoad: true, theme: 'neutral', flowchart: { curve: 'basis', htmlLabels: true } });</script>
+</body>
+</html>

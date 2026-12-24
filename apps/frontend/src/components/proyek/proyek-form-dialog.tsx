@@ -35,7 +35,14 @@ import {
 } from "@/components/master/field-control";
 import { rowsForItem, subLabel, useSourceData } from "@/lib/option-sources";
 import { kondisiTerpenuhi } from "@/lib/form-condition";
-import { fmtSkor, ringkasPaket, skorField, teksRasio } from "@/lib/form-score";
+import {
+  fmtSkor,
+  ringkasPaket,
+  ringkasPerKategori,
+  skorField,
+  type KategoriPaket,
+} from "@/lib/form-score";
+import { ValuasiPerKategori } from "./kategori-paket";
 import {
   PaketLabel,
   PAKET_ALWAYS_REQUIRED_KEYS,
@@ -51,6 +58,9 @@ import {
   totalPaket,
   type PaketIsian,
 } from "./paket-template";
+import { nilaiProyekTersimpan, useTaggingProyek } from "@/lib/tagging-paket";
+import { indikatorTampil, itemIndikator, pengembanganDiProyek, type KonfigIndikator } from "@/lib/indikator";
+import { TabelIndikator } from "./tabel-indikator";
 import { AngkaInput, PaketDialog, statusSaldo, teksAngka } from "./paket-dialog";
 import { InfoSaldoKegiatan, RingkasSaldoProyek } from "@/components/anggaran/saldo-kegiatan";
 import { formatRupiah } from "@/lib/format-rupiah";
@@ -114,6 +124,8 @@ export interface FormItemNode {
   optionParentKey?: string | null;
   // Field RASIO: rumus pembilang:penyebut, simbol & satuan standar.
   rasio?: { pembilang?: string; penyebut?: string; operator?: string; satuan?: string } | null;
+  // Field INDIKATOR (tab Aset dan Kinerja), lihat lib/indikator.ts.
+  indikator?: KonfigIndikator | null;
   subLabels?: Record<string, string> | null;
   options: FormItemOption[];
 }
@@ -284,7 +296,7 @@ const TABS = [
   { value: "pemaketan", label: "Pemaketan" },
   { value: "tagging", label: "Tagging" },
   { value: "valuasi", label: "Valuasi Proyek" },
-  { value: "kinerja", label: "Kinerja Proyek" },
+  { value: "kinerja", label: "Aset dan Kinerja" },
   { value: "dokumen", label: "Dokumen & Catatan" },
   { value: "evaluasi", label: "Evaluasi Proyek" },
 ] as const;
@@ -654,16 +666,16 @@ export function ProyekFormDialog({
         districtName: editData.districtName ?? undefined,
         villageId: editData.villageId ?? undefined,
         villageName: editData.villageName ?? undefined,
-        sumberUsulanProyek: editData.sumberUsulanProyek,
+        sumberUsulanProyek: editData.sumberUsulanProyek ?? undefined,
         sumberUsulanLainnya: editData.sumberUsulanLainnya || "",
         justifikasiProyek: editData.justifikasiProyek || "",
-        tahunStudiLayak: editData.tahunStudiLayak,
+        tahunStudiLayak: editData.tahunStudiLayak ?? undefined,
         statusStudiLayak: editData.statusStudiLayak || "RENCANA",
-        tahunDed: editData.tahunDed,
+        tahunDed: editData.tahunDed ?? undefined,
         statusDed: editData.statusDed || "RENCANA",
-        tahunLarap: editData.tahunLarap,
+        tahunLarap: editData.tahunLarap ?? undefined,
         statusLarap: editData.statusLarap || "RENCANA",
-        tahunDokumenLingkungan: editData.tahunDokumenLingkungan,
+        tahunDokumenLingkungan: editData.tahunDokumenLingkungan ?? undefined,
         statusDokumenLingkungan:
           editData.statusDokumenLingkungan || "RENCANA",
         kebutuhanTanah: editData.kebutuhanTanah,
@@ -748,7 +760,7 @@ export function ProyekFormDialog({
   }, [previewMode, adminMode, open, initialKegiatanId]);
 
   // Template Form Proyek aktif kegiatan terpilih — dipakai render tab
-  // Valuasi (dropdown Kategori Proyek) & Kinerja (checkbox per kategori),
+  // Valuasi (rasio per kategori) & Kinerja (checkbox per kategori),
   // dan (mode admin) seluruh section/item generik tiap tab. Mode admin
   // fetch tanpa activeOnly supaya section/item nonaktif tetap kelihatan
   // (admin butuh toggle balik), mode lain cuma yang aktif (persis form asli).
@@ -785,14 +797,32 @@ export function ProyekFormDialog({
       [key]: { ...prev[key], ...patch },
     }));
 
-  const kategoriProyekValue = formValuesMap["kategoriProyek"]?.value as
-    | string
-    | undefined;
+  // Baris master utk field custom ber-sumber master (field bawaan punya
+  // daftar sendiri di renderer-nya).
+  const sourceData = useSourceData(
+    (formTemplate?.tabs ?? []).flatMap((t) =>
+      t.sections.flatMap((s) =>
+        s.items
+          // Kategori paket: field bawaan yang tetap butuh daftar masternya.
+          .filter((i) => i.key === "paketKategori" || !BAKU_ITEM_KEYS.has(i.key))
+          .map((i) => i.optionSource),
+      ),
+    ),
+    (adminRefreshToken ?? 0) + (masterRefreshToken ?? 0),
+  );
+  const kategoriList = ((sourceData.kategoriProyek ?? []) as KategoriPaket[]).filter(
+    (k) => k.kegiatanId === selectedKegiatanId,
+  );
 
   // Nilai isian 1 field (bawaan dari react-hook-form, custom dari
   // formValuesMap) — dipakai cek "Tampil jika".
   const itemValue = (key: string): unknown =>
-    BAKU_ITEM_KEYS.has(key)
+    // Syarat "Berlaku untuk kategori paket": kode semua kategori yang dipakai.
+    key === "paketKategori"
+      ? (isEdit ? paketServer : (watch("paket") ?? [])).map(
+          (pk) => kategoriList.find((k) => k.id === pk.kategoriId)?.kode,
+        )
+      : BAKU_ITEM_KEYS.has(key)
       ? watch(key as keyof FormData)
       : formValuesMap[key]?.value;
   // Kanvas admin selalu menampilkan semua field (supaya bisa diatur).
@@ -814,7 +844,13 @@ export function ProyekFormDialog({
     adminMode ||
     ((!item.conditionItemId ||
       kondisiTerpenuhi(item.conditionValue, itemValue(item.conditionItemId))) &&
-      isSectionVisible(bagianDariField.get(item.id)));
+      isSectionVisible(bagianDariField.get(item.id)) &&
+      (item.fieldType !== "INDIKATOR" ||
+        indikatorTampil(
+          item,
+          formValuesMap[item.key]?.value,
+          itemValue("paketKategori") as (string | undefined)[],
+        )));
 
   const valuasiItems =
     formTemplate?.tabs
@@ -872,6 +908,11 @@ export function ProyekFormDialog({
   const totalSkorTab = (value: (typeof TABS)[number]["value"]) => {
     const tabNode = formTemplate?.tabs.find((t) => t.key === TAB_KEY_MAP[value]);
     if (!tabNode || tabNode.bobot == null) return null;
+    // Aset dan Kinerja dinilai per kelompok di server (porsiKelompok).
+    if (tabNode.sections.some((s) => s.items.some((i) => i.fieldType === "INDIKATOR"))) {
+      const r = preview?.rincian?.find((x) => x.key === tabNode.key);
+      return r ? { dapat: r.dapat, maks: r.bobot } : null;
+    }
     let dapat = 0;
     let maks = 0;
     for (const section of tabNode.sections)
@@ -926,18 +967,6 @@ export function ProyekFormDialog({
   // key-nya tidak ada di situ, dianggap field custom & dirender generik
   // lewat FieldControl. Judul section cuma ditampilkan mulai section ke-2
   // (section pertama sudah terwakili oleh SectionHeader tab).
-  // Baris master utk field custom ber-sumber master (field bawaan punya
-  // daftar sendiri di renderer-nya).
-  const sourceData = useSourceData(
-    (formTemplate?.tabs ?? []).flatMap((t) =>
-      t.sections.flatMap((s) =>
-        s.items
-          .filter((i) => !BAKU_ITEM_KEYS.has(i.key))
-          .map((i) => i.optionSource),
-      ),
-    ),
-    (adminRefreshToken ?? 0) + (masterRefreshToken ?? 0),
-  );
 
   // ===== Skor di layar (badge per field & total tab) — aturan sama dengan
   // backend, lihat lib/form-score.ts. =====
@@ -986,8 +1015,6 @@ export function ProyekFormDialog({
             value={formValuesMap[item.key]}
             onChange={(patch) => setFormValue(item.key, patch)}
             sourceRows={rowsForItem(item, sourceData, itemValue, selectedKegiatanId)}
-            // Kanvas admin: tanpa data paket -> kartu rasio menampilkan rumus.
-            ringkasPaket={adminMode ? undefined : ringkasForm}
             uploadedFileName={
               pendingItemFiles[item.id]?.name ?? itemDokumen[item.id]?.fileName
             }
@@ -1011,6 +1038,31 @@ export function ProyekFormDialog({
       depth: number,
     ): React.ReactNode[] => {
       if (!isItemVisible(item)) return [];
+      // Indikator 1 bagian = satu tabel, dirender di posisi indikator pertamanya.
+      if (item.fieldType === "INDIKATOR") {
+        const semua = section.items.filter((i) => i.fieldType === "INDIKATOR" && isItemVisible(i));
+        return semua[0]?.id !== item.id
+          ? []
+          : [
+              <div
+                key={item.id}
+                className="col-span-full"
+                onFocusCapture={sorot ? () => setSorot(null) : undefined}
+              >
+                <TabelIndikator
+                  items={semua}
+                  nilai={formValuesMap}
+                  onChange={(key, v) => setFormValue(key, { value: v })}
+                  sorot={sorot}
+                  paket={daftarPaket.map((pk) => ({
+                    name: pk.name,
+                    kode: kategoriList.find((k) => k.id === pk.kategoriId)?.kode,
+                    formValues: pk.formValues,
+                  }))}
+                />
+              </div>,
+            ];
+      }
       const sk = item.thresholdValue == null ? skorItem(section, item) : null;
       const penuh = depth > 0 || isItemWide(item) || SELALU_PENUH.has(item.key);
       return [
@@ -1951,7 +2003,7 @@ export function ProyekFormDialog({
   const paketTemplateSections = paketSections(formTemplate?.tabs);
   const daftarPaket: PaketIsian[] = isEdit ? paketServer : (watch("paket") ?? []);
   // Per paket (dipisah utk "paket lain" di dialog) & gabungan semua tahun.
-  const ringkasPerPaket = daftarPaket.map((pk) => ringkasIsianPaket(pk, roList, komponenList));
+  const ringkasPerPaket = daftarPaket.map((pk) => ringkasIsianPaket(pk, roList, komponenList, kategoriList));
   const ringkasDaftar = ringkasPerPaket.flat();
   const saldoForm = {
     volumeRo: watch("saldoVolumeRo"),
@@ -2073,6 +2125,19 @@ export function ProyekFormDialog({
       );
     };
 
+  // Pilihan tagging paket: proyek baru = isian form; edit = yang tersimpan,
+  // karena paket langsung disimpan ke server.
+  const isianTersimpan = nilaiProyekTersimpan(editData);
+  const taggingProyek = useTaggingProyek(
+    adminMode ? undefined : formTemplate?.tabs,
+    (key) => {
+      if (isEdit) return isianTersimpan(key);
+      const item = templateItemByKey.get(key);
+      return item && !isItemVisible(item) ? undefined : itemValue(key);
+    },
+    selectedKegiatanId,
+  );
+
   const pemaketanRenderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
     saldoVolumeRo: saldoRenderer("saldoVolumeRo", false, "B"),
     saldoVolumeIro: saldoRenderer("saldoVolumeIro", false, "C"),
@@ -2125,6 +2190,7 @@ export function ProyekFormDialog({
                   <tr>
                     <th className="px-3 py-2 font-medium">Satker</th>
                     <th className="px-3 py-2 font-medium">Nama paket</th>
+                    <th className="px-3 py-2 font-medium">Kategori</th>
                     <th className="px-3 py-2 font-medium">Tahun</th>
                     <th className="px-3 py-2 text-right font-medium">Alokasi</th>
                     <th className="w-20 px-3 py-2" />
@@ -2135,6 +2201,11 @@ export function ProyekFormDialog({
                     <tr key={pk.id ?? i} className="border-t">
                       <td className="px-3 py-2">{(pk.satkerId && satkerNama[pk.satkerId]) || "—"}</td>
                       <td className="px-3 py-2 font-medium">{pk.name}</td>
+                      <td className="px-3 py-2">
+                        {kategoriList.find((k) => k.id === pk.kategoriId)?.name ?? (
+                          <span className="text-warn-ink">Kategori belum diisi</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2 whitespace-nowrap">
                         {pk.tahunMulai
                           ? pk.tahunMulai === pk.tahunSelesai
@@ -2318,9 +2389,22 @@ export function ProyekFormDialog({
   };
 
   const watchedForPreview = watch();
-  // A/B/C rasio Valuasi: anggaran semua paket, volume paket utama — sama
-  // dgn backend ringkasPaket().
-  const ringkasForm = ringkasPaket(ringkasDaftar);
+  // Rasio Valuasi per Kategori Paket — sama dgn backend ringkasPerKategori().
+  const perKategori = ringkasPerKategori(ringkasDaftar);
+  // Volume indikator tiap paket — skor Aset dan Kinerja (backend porsiKelompok()).
+  const paketIndikator = daftarPaket.flatMap((pk) =>
+    pk.kategoriId
+      ? [{
+          kategoriId: pk.kategoriId,
+          nilai: Object.fromEntries(
+            itemIndikator(formTemplate?.tabs).flatMap((i) => {
+              const v = pk.formValues[i.key]?.value;
+              return v == null ? [] : [[i.key, v]];
+            }),
+          ),
+        }]
+      : [],
+  );
   const kegiatanPreview = selectedKegiatanId;
   const previewKey = JSON.stringify({
     kegiatanPreview,
@@ -2343,7 +2427,8 @@ export function ProyekFormDialog({
     fkw: watchedForPreview.fkw,
     mpa: watchedForPreview.mpa,
     taggingDinamis: watchedForPreview.taggingDinamis,
-    ringkasForm,
+    perKategori,
+    paketIndikator,
   });
 
   useEffect(() => {
@@ -2376,11 +2461,8 @@ export function ProyekFormDialog({
           fkw: watchedForPreview.fkw,
           mpa: watchedForPreview.mpa,
           taggingDinamis: watchedForPreview.taggingDinamis,
-          totalDana: ringkasForm.A,
-          outputTarget: ringkasForm.B,
-          outcomeTarget: ringkasForm.C,
-          outputUnits: ringkasForm.satuanB,
-          outcomeUnits: ringkasForm.satuanC,
+          perKategori: perKategori.map((k) => ({ kategoriId: k.kategori.id, ...k.ringkas })),
+          paketIndikator,
           formValues: buildFormValues(),
           proyekId: editData?.id,
         })
@@ -2446,7 +2528,7 @@ export function ProyekFormDialog({
       }
       onSuccess();
     } catch (err: any) {
-      toast.error(err.response?.data?.message || "Terjadi kesalahan");
+      toast.error(err.response?.data?.message || "Terjadi kesalahan", { duration: 8000 });
     }
   };
 
@@ -2492,6 +2574,8 @@ export function ProyekFormDialog({
             continue;
           }
           if (!item.required) continue;
+          // Dijumlah dari paket & tanpa eksisting: tidak ada yang diisi di proyek.
+          if (item.indikator?.tanpaEksisting && !pengembanganDiProyek(item.indikator)) continue;
           const isBaku = BAKU_ITEM_KEYS.has(item.key);
           const isEmpty = isBaku
             ? item.key === "dokumenPendukung"
@@ -2505,7 +2589,7 @@ export function ProyekFormDialog({
                 : isEmptyValue(watch(item.key as keyof FormData))
             : item.fieldType === "UPLOAD"
               ? !pendingItemFiles[item.id] && !itemDokumen[item.id]
-              : item.fieldType === "CHECKBOX" && !item.optionSource
+              : item.fieldType === "CHECKBOX" && !item.optionSource && !item.options.length
                 ? !formValuesMap[item.key]?.value
                 : isEmptyValue(formValuesMap[item.key]?.value);
           if (isEmpty) return { tabValue, label: item.label, key: item.key };
@@ -2755,6 +2839,9 @@ export function ProyekFormDialog({
                     saldo={saldoForm}
                     paketLain={ringkasPerPaket.filter((_, i) => i !== paketEdit?.idx).flat()}
                     proyekId={editData?.id}
+                    tagging={taggingProyek}
+                    proyekTersimpan={isEdit}
+                    indikator={itemIndikator(formTemplate?.tabs)}
                     alokasiLain={daftarPaket.filter((_, i) => i !== paketEdit?.idx).flatMap((pk) => pk.alokasi)}
                     breadcrumb={[
                       { label: watch("projectName") || "Proyek baru", onClick: () => setPaketEdit(null) },
@@ -2779,95 +2866,16 @@ export function ProyekFormDialog({
                   ambang batas Master Data (lihat form-skor.ts). */}
               <TabsContent value="valuasi" className="space-y-5">
                 {renderTabHeader("valuasi")}
-                {!adminMode &&
-                  (() => {
-                    // Kategori dipilih di tab Pemaketan — di sini cuma dibaca.
-                    const item = templateItemByKey.get("kategoriProyek");
-                    if (!item) return null;
-                    const label =
-                      rowsForItem(item, sourceData, itemValue, selectedKegiatanId)?.find(
-                        (r) => r.value === kategoriProyekValue,
-                      )?.label ?? kategoriProyekValue;
-                    return (
-                      <p className="pl-12 text-xs text-muted-foreground">
-                        {item.label}:{" "}
-                        <span className="font-semibold text-foreground">{label || "belum dipilih"}</span>
-                      </p>
-                    );
-                  })()}
-                {!adminMode && (() => {
-                  // Ringkasan otomatis dari Pemaketan: A semua tahun, B/C cuma
-                  // tahun berkomponen utama; tiap rasio yang lolos -> bobotnya.
-                  const rasio = (formTemplate?.tabs.find((t) => t.key === "valuasi")?.sections ?? [])
-                    .flatMap((sec) => sec.items)
-                    .filter((i) => i.fieldType === "RASIO" && isItemVisible(i))
-                    .map((i) => ({ item: i, info: teksRasio(i.rasio, i.thresholdValue, ringkasForm) }));
-                  const total = rasio.reduce(
-                    (sum, r) => sum + ("terpenuhi" in r.info && r.info.terpenuhi ? (r.item.score ?? 0) : 0),
-                    0,
-                  );
-                  const kartu: [string, string][] = [
-                    ["A · Total anggaran", formatRupiah(ringkasForm.A)],
-                    ["B · Total volume RO (utama)", `${fmtSkor(ringkasForm.B)} ${ringkasForm.satuanB.join("/")}`],
-                    ["C · Total volume IRO (utama)", `${fmtSkor(ringkasForm.C)} ${ringkasForm.satuanC.join("/")}`],
-                  ];
-                  return (
-                    <div className="space-y-3 pl-12">
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        {kartu.map(([l, v]) => (
-                          <div key={l} className="rounded-lg bg-muted/50 px-3 py-2.5">
-                            <p className="text-[11px] text-muted-foreground">{l}</p>
-                            <p className="text-base font-semibold tabular-nums">{v}</p>
-                          </div>
-                        ))}
-                      </div>
-                      {rasio.length > 0 && (
-                        <div className="overflow-x-auto rounded-lg border">
-                          <table className="w-full text-xs">
-                            <thead className="bg-muted/50 text-left text-muted-foreground">
-                              <tr>
-                                <th className="px-3 py-2 font-medium">Rasio</th>
-                                <th className="px-3 py-2 font-medium">Hasil</th>
-                                <th className="px-3 py-2 font-medium">Syarat</th>
-                                <th className="px-3 py-2 text-right font-medium">Bobot</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {rasio.map(({ item, info }) => {
-                                const lolos = "terpenuhi" in info && info.terpenuhi;
-                                return (
-                                  <tr key={item.id} className="border-t align-top">
-                                    <td className="px-3 py-2 font-medium">{item.label}</td>
-                                    <td className="px-3 py-2">
-                                      {"teks" in info ? info.teks : (
-                                        <span className="text-muted-foreground">{info.pesan}</span>
-                                      )}
-                                    </td>
-                                    <td className="px-3 py-2 whitespace-nowrap">
-                                      {info.syarat || "—"}{" "}
-                                      {"teks" in info && (lolos ? (
-                                        <span className="text-ok">✓</span>
-                                      ) : (
-                                        <span className="text-destructive">✗</span>
-                                      ))}
-                                    </td>
-                                    <td className="px-3 py-2 text-right tabular-nums">
-                                      {lolos ? `${fmtSkor(item.score ?? 0)}%` : "0%"}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                              <tr className="border-t bg-muted/30 font-semibold">
-                                <td className="px-3 py-2" colSpan={3}>Total bobot rasio</td>
-                                <td className="px-3 py-2 text-right tabular-nums">{fmtSkor(total)}%</td>
-                              </tr>
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
+                {!adminMode && (
+                  <ValuasiPerKategori
+                    rasio={(formTemplate?.tabs.find((t) => t.key === "valuasi")?.sections ?? [])
+                      .flatMap((sec) => sec.items)
+                      .filter((i) => i.fieldType === "RASIO" && isItemVisible(i))}
+                    perKategori={perKategori}
+                    paket={daftarPaket}
+                    jumlahTanpaKategori={daftarPaket.filter((pk) => !pk.kategoriId).length}
+                  />
+                )}
                 {renderTemplatedTab(
                   "valuasi",
                   // Form user: rasio sudah tampil di tabel ringkasan di atas.
@@ -2883,27 +2891,32 @@ export function ProyekFormDialog({
                 )}
               </TabsContent>
 
-              {/* === TAB: KINERJA PROYEK === daftar kriteria mengikuti
-                  Kategori Proyek di tab Valuasi (syarat per field); field &
-                  kolom tambahannya dirender generik seperti tab lain. */}
+              {/* === TAB: ASET DAN KINERJA === indikator mengikuti kategori
+                  paket yang dipakai (TabelIndikator); field lain generik. */}
               <TabsContent value="kinerja" className="space-y-5">
                 {renderTabHeader("kinerja")}
                 {adminMode && adminHandlers ? (
                   renderTemplatedTab("kinerja", {}, TAB_GRID_CLASS.kinerja!)
                 ) : (
                 <div className="pl-12 space-y-3">
-                  {!kategoriProyekValue ? (
+                  {!kinerjaItems.length && !daftarPaket.some((pk) => pk.kategoriId) ? (
                     <div className="rounded-xl border-2 border-dashed p-6 text-center text-muted-foreground text-xs">
-                      Pilih Kategori Proyek di tab Pemaketan dulu.
+                      Pilih kategori paket di tab Pemaketan dulu.
                     </div>
                   ) : kinerjaItems.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      Belum ada kriteria kinerja untuk kategori ini.
+                      Belum ada indikator untuk kategori paket di proyek ini.
                     </p>
                   ) : (
-                    // Tampilan umum (sama dgn kanvas admin): centang + kolom
-                    // tambahan yang diatur admin, bobot lewat skor tab.
-                    <div className="-ml-12">
+                    <div className="-ml-12 space-y-5">
+                      {!daftarPaket.some((pk) => pk.kategoriId) && (
+                        <p className="pl-12 text-xs text-muted-foreground">
+                          Indikator lain muncul setelah kategori paket dipilih di tab Pemaketan.
+                        </p>
+                      )}
+                      <p className="pl-12 text-xs text-muted-foreground">
+                        Skor bertambah untuk tiap kelompok yang punya pengembangan, khusus paket berkategori Utama.
+                      </p>
                       {renderTemplatedTab("kinerja", {}, TAB_GRID_CLASS.kinerja!)}
                     </div>
                   )}

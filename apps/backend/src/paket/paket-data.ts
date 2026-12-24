@@ -20,6 +20,7 @@ export function kolomPaket(dto: PaketInputDto) {
     name: dto.name,
     roId: dto.roId,
     satkerId: dto.satkerId || null,
+    kategoriId: dto.kategoriId || null,
     lokasiRo: dto.lokasiRo ?? [],
     tahunMulai: dto.tahunMulai ?? null,
     tahunSelesai: dto.tahunSelesai ?? null,
@@ -57,6 +58,21 @@ export async function cekRoKegiatan(
     throw new BadRequestException(
       `RO ${salah.map((r) => `${r.kro.code}.${r.code} (kegiatan ${r.kro.kegiatanId})`).join(', ')} bukan bagian kegiatan ${kegiatanId}. Paket untuk kegiatan lain harus dibuat di proyek lain.`,
     );
+}
+
+/** Kategori Paket wajib milik kegiatan proyek. */
+export async function cekKategoriKegiatan(
+  tx: Prisma.TransactionClient,
+  kegiatanId: string | null | undefined,
+  kategoriIds: (string | undefined)[],
+) {
+  const ids = [...new Set(kategoriIds.filter((x): x is string => !!x))];
+  if (!ids.length) return;
+  const cocok = await tx.kategoriProyek.count({
+    where: { id: { in: ids }, kegiatanId: kegiatanId ?? undefined },
+  });
+  if (cocok !== ids.length)
+    throw new BadRequestException(`Kategori paket bukan bagian kegiatan ${kegiatanId ?? 'proyek ini'}`);
 }
 
 /** Rentang tahun & tahun alokasi harus masuk akal. */
@@ -141,11 +157,21 @@ export async function ringkasIsian(
       (k) => [k.id, k.jenis],
     ),
   );
+  // Satuan ikut dibaca supaya rasio Valuasi saat Buat Proyek sama dengan hitung ulang.
+  const kategori = dto.kategoriId
+    ? await tx.kategoriProyek.findUnique({ where: { id: dto.kategoriId } })
+    : null;
+  const ro = await tx.rO.findUnique({
+    where: { id: dto.roId },
+    select: { satuan: { select: { name: true } } },
+  });
   return (dto.alokasi ?? []).map((a) => ({
+    kategori,
     total: totalAlokasi(a),
     utama: (jenis.get(a.komponenId ?? '') ?? 'UTAMA') === 'UTAMA',
     volumeRo: a.volumeRo ?? 0,
-    iro: [{ volume: a.volumeIro ?? 0 }],
+    satuanRo: ro?.satuan?.name,
+    iro: [{ volume: a.volumeIro ?? 0, satuan: dto.satuanIro }],
   }));
 }
 

@@ -56,19 +56,15 @@ export interface ScoringItemDef {
   // Kolom tambahan: anak dari pilihan item lain (lihat kondisiTerpenuhi).
   conditionItemId?: string | null;
   conditionValue?: string | null;
-  // Khusus item rasio (tab Valuasi, tanpa opsi): "kena" kalau nilai dari
-  // lookup(key) (angka rasio, BUKAN boolean) < thresholdValue — persis kolom
-  // "Standar (S)" di sheet. Item tanpa opsi & tanpa threshold pakai truthy
-  // check biasa (lihat nilaiItem).
-  thresholdValue?: number | null;
-  // Simbol syarat rasio terhadap thresholdValue (default "<").
-  operator?: string | null;
 }
 export interface ScoringTabDef {
   key?: string;
   label?: string;
   bobot: number | null;
   items: ScoringItemDef[];
+  /** Tab berisi INDIKATOR: bagian kelompok yang tercapai (0..1, lihat
+   * porsiKelompok) x sisa bobot tab setelah field berskor lain. */
+  porsiIndikator?: number;
 }
 export type ItemValueLookup = (key: string) => unknown;
 
@@ -82,7 +78,8 @@ export function terisi(raw: unknown): boolean {
 const isMulti = (item: ScoringItemDef) => item.fieldType === 'CHECKBOX';
 
 // ===== Rasio Valuasi (field tipe RASIO) — SAMA dengan frontend
-// lib/form-score.ts. A/B/C = total semua paket (alokasi RENCANA). =====
+// lib/form-score.ts. Dihitung per Kategori Paket berstatus UTAMA; A/B/C =
+// total paket kategori itu (alokasi RENCANA). =====
 export interface RasioConfig {
   pembilang?: string;
   penyebut?: string;
@@ -111,8 +108,24 @@ export function bandingkan(nilai: number, operator: string, standar: number): bo
     default: return nilai < standar;
   }
 }
+/** Kategori Paket (master) yang dibutuhkan perhitungan. */
+export interface KategoriPaket {
+  id: string;
+  kode: string;
+  name: string;
+  jenis: string; // UTAMA | PENDUKUNG
+  raro: number | null;
+  rairo: number | null;
+  rroiro: number | null;
+}
+/** Total paket 1 kategori. */
+export interface RingkasKategori {
+  kategori: KategoriPaket;
+  ringkas: RingkasPaket;
+}
 /** Ringkasan 1 baris rincian (1 tahun 1 paket) utk rasio & saldo. */
 export interface PaketRingkas {
+  kategori?: KategoriPaket | null;
   total: number; // alokasi RENCANA tahun itu (Rp)
   utama: boolean; // komponen tahun itu UTAMA (atau tanpa komponen)
   volumeRo: number;
@@ -133,9 +146,49 @@ export function ringkasPaket(paket: PaketRingkas[]): RingkasPaket {
     satuanC: unik(iro.filter((i) => i.volume).map((i) => i.satuan)),
   };
 }
+/** Total per kategori (semua status), urut kemunculan paket. Paket tanpa
+ * kategori tidak ikut. */
+export function ringkasPerKategori(paket: PaketRingkas[]): RingkasKategori[] {
+  const grup = new Map<string, PaketRingkas[]>();
+  for (const p of paket)
+    if (p.kategori) grup.set(p.kategori.id, [...(grup.get(p.kategori.id) ?? []), p]);
+  return [...grup.values()].map((g) => ({ kategori: g[0].kategori!, ringkas: ringkasPaket(g) }));
+}
+/** Standar kategori utk rumus ini; rumus di luar 3 rasio baku memakai standar field. */
+export function standarRasio(
+  cfg: RasioConfig | null | undefined,
+  kategori: KategoriPaket,
+  standarField?: number | null,
+): number | null {
+  switch (`${cfg?.pembilang}${cfg?.penyebut}`) {
+    case 'AB': return kategori.raro;
+    case 'AC': return kategori.rairo;
+    case 'CB': return kategori.rroiro;
+    default: return standarField ?? null;
+  }
+}
+/**
+ * Bagian (0..1) kategori UTAMA yang lolos rasio ini = rata-rata antar
+ * kategori. Belum bisa dihitung / standar kosong = belum ada skor (0).
+ */
+export function porsiRasio(
+  cfg: RasioConfig | null | undefined,
+  standarField: number | null | undefined,
+  semua: RingkasKategori[],
+): number {
+  const utama = semua.filter((k) => k.kategori.jenis === 'UTAMA');
+  if (!utama.length) return 0;
+  const lolos = utama.filter(({ kategori, ringkas }) => {
+    const s = standarRasio(cfg, kategori, standarField);
+    const v = hitungRasio(cfg, ringkas);
+    return s != null && v != null && bandingkan(v, cfg?.operator ?? '<', s);
+  });
+  return lolos.length / utama.length;
+}
 /** Paket dari DB -> 1 ringkasan per tahun (alokasi RENCANA + komponennya,
  * ro.satuan, indikatorRo.satuan). */
 export function paketRingkasDb(p: {
+  kategori?: KategoriPaket | null;
   ro?: { satuan?: { name: string } | null } | null;
   indikatorRo?: { satuan?: string | null }[];
   alokasi?: {
@@ -149,6 +202,7 @@ export function paketRingkasDb(p: {
   return (p.alokasi ?? [])
     .filter((a) => a.status === 'RENCANA')
     .map((a) => ({
+      kategori: p.kategori,
       total: Number(a.total ?? 0),
       utama: (a.komponen?.jenis ?? 'UTAMA') === 'UTAMA',
       volumeRo: Number(a.outputTarget ?? 0),
@@ -201,14 +255,8 @@ function nilaiItem(
     }
     return skor;
   }
-  if (item.thresholdValue != null) {
-    if (raw == null || raw === '') return 0;
-    const angka = typeof raw === 'number' ? raw : Number(raw);
-    return !Number.isNaN(angka) &&
-      bandingkan(angka, item.operator ?? '<', item.thresholdValue)
-      ? (item.score ?? 0)
-      : 0;
-  }
+  // Rasio: lookup = bagian kategori yang lolos (porsiRasio).
+  if (item.fieldType === 'RASIO') return (item.score ?? 0) * (Number(raw) || 0);
   // Centang tunggal/field biasa: kolom tambahannya (muncul saat dicentang,
   // nilai "true") harus terisi dulu — sama dengan aturan pilihan di atas.
   const kolom = anak.filter((a) => nilaiKondisi(a.conditionValue).includes('true'));
@@ -273,7 +321,7 @@ export function rincianSkor(
       const dapat = items.reduce(
         (s, i) =>
           s + nilaiItem(i, lookup, items.filter((a) => a.conditionItemId === i.key)),
-        0,
+        (tab.porsiIndikator ?? 0) * Math.max(0, bobot - maksTab(items)),
       );
       return {
         key: tab.key,
@@ -395,14 +443,32 @@ if (require.main === module) {
     hitungRasio({ pembilang: 'A', penyebut: 'B' }, { ...rk, satuanB: ['meter', 'unit'] }),
     null,
   );
+  // Contoh flowchart: 150 miliar : 10 km = 15 < 20 -> lolos; paket Pendukung
+  // (dokumen) tidak ikut, jadi satuannya tidak merusak penjumlahan.
+  const kat = (id: string, jenis: string, raro: number | null): KategoriPaket =>
+    ({ id, kode: id, name: id, jenis, raro, rairo: null, rroiro: null });
+  const baris = (kategori: KategoriPaket | null, miliar: number, volumeRo: number, satuanRo = 'Km') =>
+    ({ kategori, total: miliar * 1e9, utama: true, volumeRo, satuanRo, iro: [] });
+  const K1 = kat('K1', 'UTAMA', 20);
+  const K2 = kat('K2', 'UTAMA', 4.5);
+  const dok = baris(kat('K13', 'PENDUKUNG', 1), 2, 1, 'Dokumen');
+  const raro = { pembilang: 'A', penyebut: 'B', operator: '<', satuan: 'miliar' };
+  const porsi = (...p: PaketRingkas[]) => porsiRasio(raro, null, ringkasPerKategori(p));
+  strictEqual(porsi(baris(K1, 100, 6), baris(K1, 50, 4), dok), 1);
+  strictEqual(porsi(baris(K1, 250, 10)), 0); // 25 -> skor 0
+  strictEqual(porsi(baris(K1, 150, 10), baris(K2, 150, 10)), 0.5); // rata-rata 2 kategori
+  strictEqual(porsi(baris(kat('K9', 'UTAMA', null), 1, 10)), 0); // standar kosong
+  strictEqual(porsi(dok), 0);
+  strictEqual(porsi(baris(null, 1, 10)), 0);
+  strictEqual(porsiRasio({ pembilang: 'B', penyebut: 'A' }, 5, ringkasPerKategori([baris(K1, 1, 10)])), 1);
   const val: ScoringTabDef = {
-    bobot: 0.15,
-    items: [{ key: 'r', score: 5, isActive: true, options: [], thresholdValue: 20, operator: '<' }],
+    bobot: 0.1,
+    items: ['a', 'b', 'c'].map((key) => ({ key, fieldType: 'RASIO', score: 3.3333, isActive: true, options: [] })),
   };
-  strictEqual(hitungSkorEvaluasi([val], () => 18), 0.05);
+  strictEqual(hitungSkorEvaluasi([val], () => 1), 0.1);
+  strictEqual(hitungSkorEvaluasi([val], () => 0.5), 0.05);
   strictEqual(hitungRasio({ pembilang: 'C', penyebut: 'B' }, rk), null); // C masih 0
   strictEqual(hitungSkorEvaluasi([val], () => null), 0);
-  strictEqual(hitungSkorEvaluasi([{ ...val, items: [{ ...val.items[0], operator: '>=' }] }], () => 18), 0);
 
   // maksTab: set bersyarat alternatif tidak dijumlah dua kali.
   const valuasi: ScoringItemDef[] = [

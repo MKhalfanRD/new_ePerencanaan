@@ -10,25 +10,32 @@ type Baku = [key: string, label: string, fieldType: FormFieldType, extra?: objec
 
 const SALDO: Baku[] = [
   // Saklar izin satker paling atas: menentukan satker boleh mengisi saldo,
-  // kategori & paket.
+  // paket.
   ['satkerBolehUbahPaket', 'Satker boleh membuat & mengubah paket', 'CHECKBOX'],
   ['saldoVolumeRo', 'Saldo volume RO', 'NUMBER'],
   ['saldoVolumeIro', 'Saldo volume IRO', 'NUMBER'],
 ];
 const PAKET_PROYEK: Baku[] = [
-  ['kategoriProyek', 'Kategori proyek', 'DROPDOWN', { optionSource: 'kategoriProyek' }],
   ['daftarPaket', 'Daftar paket', 'TEXT'],
 ];
 // Komponen, volume RO/IRO & sumber dana diisi per tahun di "Rincian per tahun".
 const PER_PAKET: Baku[] = [
   ['paketSatker', 'Satker', 'DROPDOWN'],
   ['paketName', 'Nama paket', 'TEXT'],
+  ['paketKategori', 'Kategori paket', 'DROPDOWN', { optionSource: 'kategoriProyek', required: true }],
   ['paketRo', 'KRO / RO', 'DROPDOWN'],
   ['paketIndikatorRo', 'Indikator RO', 'DROPDOWN'],
   ['paketTahun', 'Tahun pelaksanaan', 'NUMBER'],
   ['paketAlokasi', 'Rincian per tahun', 'NUMBER'],
   ['paketLokasiRo', 'Lokasi RO', 'CHECKBOX'],
   ['paketLokasi', 'Lokasi paket', 'TEXT'],
+];
+// Tagging paket: pilihannya isian proyek, bukan master (lihat paket/tagging.ts).
+const TAGGING: Baku[] = [
+  ['paketTagMasalah', 'Pokok permasalahan', 'CHECKBOX', { width: 'FULL' }],
+  ['paketTagDokumen', 'Dokumen teknis', 'CHECKBOX', { width: 'FULL' }],
+  ['paketTagDasar', 'Dasar pelaksanaan', 'CHECKBOX', { width: 'FULL' }],
+  ['paketTagTematik', 'Tematik', 'CHECKBOX', { width: 'FULL' }],
 ];
 
 type TabPemaketan = Prisma.FormTabGetPayload<{
@@ -50,12 +57,14 @@ export async function pastikanPemaketan(
   const kurangSaldo = kurang(SALDO);
   const kurangProyek = kurang(PAKET_PROYEK);
   const kurangPaket = kurang(PER_PAKET);
-  if (!kurangSaldo.length && !kurangProyek.length && !kurangPaket.length) return false;
+  const kurangTagging = kurang(TAGGING);
+  if (!kurangSaldo.length && !kurangProyek.length && !kurangPaket.length && !kurangTagging.length)
+    return false;
 
   const urutanLama = tab.sections.map((s) => s.id);
-  const bagian = async (key: string, label: string, perPaket: boolean) =>
+  const bagian = async (key: string, label: string, perPaket: boolean, sendiri = false) =>
     tab.sections.find((s) => s.key === key) ??
-    (perPaket ? tab.sections.find((s) => s.perPaket) : undefined) ??
+    (perPaket && !sendiri ? tab.sections.find((s) => s.perPaket) : undefined) ??
     (await tx.formSection.create({
       data: { tabId: tab.id, key, label, perPaket },
       include: { items: true },
@@ -63,18 +72,9 @@ export async function pastikanPemaketan(
 
   const isi = async (sectionId: string, daftar: Baku[], semua: Baku[]) => {
     for (const [key, label, fieldType, extra] of daftar) {
-      // Kategori proyek dulu di tab Valuasi — pindahkan (isian lama tetap).
-      const lama =
-        key === 'kategoriProyek'
-          ? await tx.formItem.findFirst({
-              where: { key, section: { tab: { templateId } } },
-            })
-          : null;
-      if (lama) await tx.formItem.update({ where: { id: lama.id }, data: { sectionId } });
-      else
-        await tx.formItem.create({
-          data: { sectionId, key, label, fieldType, required: key === 'paketName', ...extra },
-        });
+      await tx.formItem.create({
+        data: { sectionId, key, label, fieldType, required: key === 'paketName', ...extra },
+      });
     }
     // Field inti urut sesuai format; field lain di belakangnya.
     const items = await tx.formItem.findMany({
@@ -107,6 +107,11 @@ export async function pastikanPemaketan(
     baruPaket.push(s.id);
     await isi(s.id, kurangPaket, PER_PAKET);
   }
+  if (kurangTagging.length) {
+    const s = await bagian('tagging-paket', 'Tagging paket', true, true);
+    baruPaket.push(s.id);
+    await isi(s.id, kurangTagging, TAGGING);
+  }
   // Bagian baru sekali-per-proyek di atas, lalu yang sudah ada, lalu bagian
   // baru per paket.
   const urutan = [
@@ -118,5 +123,5 @@ export async function pastikanPemaketan(
 }
 
 /** Key inti Pemaketan per paket (tidak boleh pindah ke bagian per proyek). */
-export const KEY_PER_PAKET = new Set(PER_PAKET.map(([k]) => k));
+export const KEY_PER_PAKET = new Set([...PER_PAKET, ...TAGGING].map(([k]) => k));
 export const KEY_PROYEK_PEMAKETAN = new Set([...SALDO, ...PAKET_PROYEK].map(([k]) => k));

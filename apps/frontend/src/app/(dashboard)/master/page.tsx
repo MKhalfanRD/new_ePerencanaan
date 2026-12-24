@@ -22,7 +22,7 @@ const tabs = [
   { id: "balai", label: "Balai" },
   { id: "wilayah-sungai", label: "Wilayah Sungai" },
   { id: "provinsi", label: "Provinsi" },
-  { id: "kategori-proyek", label: "Kategori Proyek" },
+  { id: "kategori-proyek", label: "Kategori Paket" },
   { id: "form-proyek", label: "Form Proyek" },
   { id: "pnppkp", label: "PN / PP / KP" },
   { id: "tagging-renja", label: "Tagging RENJA" },

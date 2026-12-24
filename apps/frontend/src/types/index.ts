@@ -1,3 +1,5 @@
+import type { KategoriPaket } from "@/lib/form-score";
+
 export interface User {
   id: string;
   username: string;
@@ -133,6 +135,8 @@ export interface Paket {
   ro: RO;
   satkerId?: string | null;
   satker?: { id: string; name: string } | null;
+  kategoriId?: string | null;
+  kategori?: KategoriPaket | null;
   // Format lama — tidak diisi lagi dari form.
   jenis?: "FISIK" | "NON_FISIK" | null;
   masaPelaksanaan?: "SINGLE_YEAR" | "MULTI_YEAR" | null;

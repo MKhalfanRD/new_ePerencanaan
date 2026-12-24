@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Skema skor dan bobot</title>
+<style>
+body{font-family:'Segoe UI',system-ui,sans-serif;margin:0 36px;color:#231f1c;background:#fff}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0 0 8px}
+.mut{color:#6b655f;font-size:13px}
+.box{border:1px solid #e3ddd8;border-radius:10px;padding:10px 16px;margin:10px 0;font-size:13.5px;break-inside:avoid}
+.q{background:#fff4ec;border-color:#f0c9ad}
+table{border-collapse:collapse;font-size:13px;width:100%;margin:8px 0}td,th{border:1px solid #e3ddd8;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f6f3f0}
+.baru{break-before:page}
+.mermaid{text-align:center;margin:8px 0;break-inside:avoid}.mermaid svg{max-height:720px;width:auto}section:nth-of-type(3) .mermaid svg{max-height:600px}
+.dua{display:grid;grid-template-columns:1fr 1fr;gap:18px}.n{text-align:right;white-space:nowrap}tr.t td{font-weight:600;background:#f6f3f0}h3{font-size:14.5px;margin:12px 0 2px}.mermaid svg{max-height:430px!important}</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head><body>
+<section><h1>Skema skor dan bobot</h1><div class="mut">Usulan · 24 Des 2026 · sumber: sheet PROYEK 7691–7694 · belum ada kode yang diubah</div>
+<pre class="mermaid">
+flowchart LR
+  A["Dasar Pelaksanaan<br>maks 40"] --> S(["Skor evaluasi<br>maks 100"])
+  B["Kesiapan Teknis<br>maks 30"] --> S
+  C["Tematik<br>maks 10"] --> S
+  D["Valuasi<br>maks 10"] --> S
+  E["Aset dan Kinerja<br>maks 10"] --> S
+</pre>
+<table><tr><th>Tab</th><th class="n">Sekarang</th><th class="n">Excel</th><th>Yang berubah</th></tr>
+<tr><td>Dasar Pelaksanaan</td><td class="n">30%</td><td class="n">40%</td><td>Bobot dan skor tiap pilihan</td></tr>
+<tr><td>Kesiapan Teknis</td><td class="n">25%</td><td class="n">30%</td><td>Bobot</td></tr>
+<tr><td>Tematik</td><td class="n">15%</td><td class="n">10%</td><td>Bobot</td></tr>
+<tr><td>Valuasi</td><td class="n">10%</td><td class="n">10%</td><td>Tidak ada, sudah selesai di bagian 1</td></tr>
+<tr><td>Aset dan Kinerja</td><td class="n">15%</td><td class="n">10%</td><td>Bobot, dan aturan skor yang sekarang belum ada</td></tr>
+<tr class="t"><td>Total</td><td class="n">95%</td><td class="n">100%</td><td></td></tr></table>
+<div class="box"><b>Cara hitung semua tab (rumus Excel):</b> nilai = skor yang didapat ÷ skor maksimal tab × bobot tab.<br>Contoh: Direktif Presiden skornya 2 dari maksimal 11, jadi 2 ÷ 11 × 40% = 7,27%.</div></section>
+
+<section class="baru"><h2>1. Aturan yang sudah ada di Excel</h2><h3>Dasar Pelaksanaan (40%)</h3>
+<table><tr><th>Sumber usulan yang dicentang</th><th class="n">Skor</th><th class="n">Nilai</th></tr><tr><td>Pola dan Rencana PSDA</td><td class="n">1</td><td class="n">3,64%</td></tr><tr><td>Kajian Balai / Masterplan / FS</td><td class="n">1</td><td class="n">3,64%</td></tr><tr><td>RPJMN / Renstra UPT/UNOR/KL</td><td class="n">1</td><td class="n">3,64%</td></tr><tr><td>Direktif Dirjen SDA</td><td class="n">1</td><td class="n">3,64%</td></tr><tr><td>Usulan Pemerintah Daerah / DPRD</td><td class="n">1</td><td class="n">3,64%</td></tr><tr><td>Direktif DPR RI</td><td class="n">2</td><td class="n">7,27%</td></tr><tr><td>Direktif Menteri PU</td><td class="n">2</td><td class="n">7,27%</td></tr><tr><td>Direktif Presiden / Program Prioritas Presiden</td><td class="n">2</td><td class="n">7,27%</td></tr><tr class="t"><td>Maksimal</td><td class="n">11</td><td class="n">40%</td></tr></table>
+<div class="mut">Pilihan yang dicentang dijumlah, dan baru dihitung setelah kolom buktinya terisi (sama seperti sekarang). "Tindak Lanjut Renaksi" dan "Masyarakat" tidak ada di Excel: tetap bisa dipilih, skornya 0. Saat ini Renaksi bernilai 2,5% dan Masyarakat sudah 0.</div>
+<h3>Valuasi (10%)</h3><div class="mut">RARO, RAIRO, RROIRO masing-masing 3,33%. Standar 7692, 7693, dan 7694 belum ada, jadi nilai Valuasi di tiga kegiatan itu masih 0 sampai standarnya diisi.</div></section>
+
+<section class="baru"><h2>2. Aturan yang tidak ada di Excel (usulan saya)</h2><div class="mut">Excel hanya memberi bobot tabnya. Skor per isian di halaman ini perlu persetujuan Anda.</div>
+<div class="dua"><div><h3>Kesiapan Teknis (30%)</h3><table><tr><th>Isian</th><th class="n">Skor</th><th class="n">Nilai</th></tr><tr><td>DED: Ada</td><td class="n">2</td><td class="n">8,57%</td></tr><tr><td>Dokumen Lingkungan: Ada</td><td class="n">1</td><td class="n">4,29%</td></tr><tr><td>LARAP: Ada</td><td class="n">1</td><td class="n">4,29%</td></tr><tr><td>Studi Kelayakan: Ada</td><td class="n">1</td><td class="n">4,29%</td></tr><tr><td>Kewenangan: Pusat</td><td class="n">1</td><td class="n">4,29%</td></tr><tr><td>Kebutuhan Tanah: Tidak ada</td><td class="n">1</td><td class="n">4,29%</td></tr><tr class="t"><td>Maksimal</td><td class="n">7</td><td class="n">30%</td></tr></table><div class="mut">Perbandingannya sama dengan aplikasi sekarang: DED dua kali lipat yang lain. "Rencana" dan "Tidak perlu" tetap 0.</div></div>
+<div><h3>Tematik (10%)</h3><table><tr><th>Tagging yang terisi</th><th class="n">Skor</th><th class="n">Nilai</th></tr><tr><td>RPJMN (PN/PP/KP)</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>Indikator Sasaran Program</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>Indikator Sasaran Kegiatan</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>RENJA</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>PKPN</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>FKB</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>FKW</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>MPA</td><td class="n">1</td><td class="n">1,11%</td></tr><tr><td>Tagging Dinamis</td><td class="n">1</td><td class="n">1,11%</td></tr><tr class="t"><td>Maksimal</td><td class="n">9</td><td class="n">10%</td></tr></table><div class="mut">Sama rata, seperti sekarang.</div></div></div></section>
+
+<section class="baru"><h2>3. Aset dan Kinerja (10%, usulan saya)</h2>
+<div class="box">Dinilai per <b>kelompok</b> indikator, bukan per indikator. Paket yang hanya menambah saluran primer tidak dirugikan karena tidak mengisi saluran sekunder.</div>
+<pre class="mermaid">
+flowchart TD
+  A(["Paket berkategori Utama"]) --> B["Ambil kelompok indikator<br>yang cocok dengan kategorinya"]
+  B --> C{"Ada pengembangan di atas 0<br>di kelompok itu?"}
+  C -- Ya --> D["Kelompok tercapai"]
+  C -- Tidak --> E["Kelompok belum tercapai"]
+  D --> F(["Nilai = kelompok tercapai<br>÷ semua kelompok yang cocok × 10%"])
+  E --> F
+</pre>
+<table><tr><th>Contoh: kategori Peningkatan Jaringan Irigasi</th><th>Pengembangan</th><th>Hasil</th></tr>
+<tr><td>Rehabilitasi jaringan irigasi</td><td>Saluran primer 6,5 Km</td><td>Tercapai</td></tr>
+<tr><td>Kinerja infrastruktur</td><td>Efisiensi irigasi 10%</td><td>Tercapai</td></tr>
+<tr><td>Indeks pertanaman</td><td>Kosong</td><td>Belum</td></tr>
+<tr class="t"><td colspan="2">2 ÷ 3 × 10%</td><td>6,67%</td></tr></table>
+<div class="mut">Kategori Pendukung tidak dihitung, sama seperti Valuasi. Beberapa kategori Utama: kelompoknya digabung. Luas Baku tidak dihitung karena tidak punya kategori. Aturan ini menilai ada atau tidaknya tambahan, belum menilai besar kecilnya, karena Excel tidak memberi target.</div></section>
+
+<section class="baru"><h2>4. Dampak ke proyek yang ada</h2>
+<table><tr><th>Proyek</th><th>Status</th><th class="n">Sekarang</th><th class="n">Menjadi</th><th>Asal nilai baru</th></tr><tr><td>PR260001</td><td>Disetujui</td><td class="n">0,00</td><td class="n">0,00</td><td>Kegiatan 7695, di luar rancangan ini</td></tr><tr><td>PR260002</td><td>Disetujui</td><td class="n">0,00</td><td class="n">15,24</td><td>7693: kewenangan, tanah, 6 tagging</td></tr><tr><td>PR260003</td><td>Disetujui</td><td class="n">0,00</td><td class="n">5,40</td><td>7693: kewenangan, 1 tagging</td></tr><tr><td>PR260004</td><td>Disetujui</td><td class="n">15,47</td><td class="n">14,13</td><td>7691: kewenangan, tanah, 5 tagging</td></tr><tr><td>PR260005</td><td>Draft</td><td class="n">34,29</td><td class="n">34,42</td><td>7691: Direktif Presiden, DED, kewenangan, tanah, 9 tagging</td></tr></table>
+<div class="mut">Dihitung tangan dari isian saat ini, dengan semua usulan di dokumen ini disetujui.</div>
+<h2 style="margin-top:18px">5. Keputusan yang saya butuhkan</h2>
+<table><tr><th style="width:4%">No</th><th style="width:36%">Pertanyaan</th><th>Saran saya</th></tr>
+<tr><td>1</td><td>Skor Kesiapan Teknis</td><td>DED 2, lainnya 1.</td></tr>
+<tr><td>2</td><td>Skor Tematik</td><td>Sembilan tagging sama rata. Judul di Excel tertulis "Tematik (tagging dinamis)"; saya membacanya sebagai seluruh isi tab, bukan Tagging Dinamis saja.</td></tr>
+<tr><td>3</td><td>Aturan Aset dan Kinerja</td><td>Per kelompok, seperti bagian 3.</td></tr>
+<tr><td>4</td><td>Isian 7692, 7693, 7694 berbeda dari 7691: masih daftar centang lama (Dasar 10 pilihan, Kesiapan 4, Tematik 11), padahal di Excel keempatnya sama.</td><td>Samakan dengan 7691. Daftar lama disembunyikan, tidak dihapus. Belum ada proyek yang mengisinya.</td></tr>
+<tr><td>5</td><td>Skor proyek yang sudah Disetujui sekarang ikut berubah setiap kali aturan diubah.</td><td>Hitung ulang sekali saat pemasangan, lalu kunci skor saat proyek disetujui.</td></tr></table>
+<div class="box q">Semua bobot dan skor tetap bisa diubah admin di Master Data › Form Proyek, kecuali rumus per kelompok di bagian 3.</div></section>
+<script>mermaid.initialize({ startOnLoad: true, theme: 'neutral', flowchart: { curve: 'basis', htmlLabels: true } });</script>
+</body>
+</html>

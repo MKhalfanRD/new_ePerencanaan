@@ -33,18 +33,21 @@ function ringkasan(p: Proyek, pencetak: string): [string, string][] {
   ];
 }
 
-const KEPALA_PAKET = ["Paket", "Satker", "KRO/RO", "Indikator RO", "Lokasi RO", "Tahun", "Komponen", "Vol RO", "Vol IRO", "RM", "RMP", "PLN", "SBSN", "KPBU", "Rencana", "Realisasi"];
-const KOLOM_ANGKA = 9; // indeks pertama kolom rupiah (RM)
+/** Tagging / indikator 1 paket sebagai teks (baris per isian). */
+type TeksPaket = (pk: NonNullable<Proyek["paket"]>[number]) => string;
+
+const KEPALA_PAKET = ["Paket", "Kategori", "Tagging", "Aset dan kinerja", "Satker", "KRO/RO", "Indikator RO", "Lokasi RO", "Tahun", "Komponen", "Vol RO", "Vol IRO", "RM", "RMP", "PLN", "SBSN", "KPBU", "Rencana", "Realisasi"];
+const KOLOM_ANGKA = 12; // indeks pertama kolom rupiah (RM)
 
 /** Satu baris per paket per tahun rencana; baris terakhir = total. Rupiah = angka (null = "–"). */
-function barisPaket(p: Proyek, namaProvinsi: Record<string, string>): (string | number | null)[][] {
+function barisPaket(p: Proyek, namaProvinsi: Record<string, string>, tagging: TeksPaket, indikator: TeksPaket): (string | number | null)[][] {
   const out: (string | number | null)[][] = [];
   const total = Array(7).fill(0) as number[];
   for (const pk of p.paket ?? []) {
     const rencana = (pk.alokasi ?? []).filter((a) => a.status === "RENCANA").sort((a, b) => a.tahun - b.tahun);
     // Paket tanpa alokasi tetap tercantum (di layar: "Belum ada alokasi anggaran").
     if (!rencana.length)
-      out.push([pk.name, pk.satker?.name ?? "–", pk.ro ? `${pk.ro.kro.code}.${pk.ro.code} ${pk.ro.name}` : "–", "–", "–", "–", "Belum ada alokasi", "–", "–", null, null, null, null, null, null, null]);
+      out.push([pk.name, pk.kategori?.name ?? "–", tagging(pk) || "–", indikator(pk) || "–", pk.satker?.name ?? "–", pk.ro ? `${pk.ro.kro.code}.${pk.ro.code} ${pk.ro.name}` : "–", "–", "–", "–", "Belum ada alokasi", "–", "–", null, null, null, null, null, null, null]);
     for (const a of rencana) {
       const real = pk.alokasi.find((x) => x.status === "REALISASI" && x.tahun === a.tahun);
       const ind = pk.indikatorRo?.[0];
@@ -53,6 +56,9 @@ function barisPaket(p: Proyek, namaProvinsi: Record<string, string>): (string | 
       nilai.forEach((v, i) => (total[i] += v ?? 0));
       out.push([
         pk.name,
+        pk.kategori?.name ?? "–",
+        tagging(pk) || "–",
+        indikator(pk) || "–",
         pk.satker?.name ?? "–",
         pk.ro ? `${pk.ro.kro.code}.${pk.ro.code} ${pk.ro.name}` : "–",
         ind ? `${ind.indikatorRo?.nama ?? "–"} (${ind.satuan ?? "–"})` : "–",
@@ -65,14 +71,14 @@ function barisPaket(p: Proyek, namaProvinsi: Record<string, string>): (string | 
       ]);
     }
   }
-  if (out.length) out.push(["Total", "", "", "", "", "", "", "", "", ...total.map((v) => v || null)]);
+  if (out.length) out.push(["Total", ...Array(KOLOM_ANGKA - 1).fill(""), ...total.map((v) => v || null)]);
   return out;
 }
 
 const namaFile = (p: Proyek) =>
   `proyek-${(p.kodeProyek ?? p.projectName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}-${new Date().toISOString().slice(0, 10)}`;
 
-export function unduhDetailExcel(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<string, string>, pencetak: string) {
+export function unduhDetailExcel(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<string, string>, tagging: TeksPaket, indikator: TeksPaket, pencetak: string) {
   const wb = XLSX.utils.book_new();
 
   const ws1 = XLSX.utils.aoa_to_sheet([["Kolom", "Isi"], ...ringkasan(p, pencetak)]);
@@ -83,12 +89,12 @@ export function unduhDetailExcel(p: Proyek, isi: IsiBaris[], namaProvinsi: Recor
   ws2["!cols"] = [{ wch: 22 }, { wch: 40 }, { wch: 70 }, { wch: 10 }];
   XLSX.utils.book_append_sheet(wb, ws2, "Isi usulan");
 
-  const paket = barisPaket(p, namaProvinsi);
+  const paket = barisPaket(p, namaProvinsi, tagging, indikator);
   const ws3 = XLSX.utils.aoa_to_sheet([
     KEPALA_PAKET.map((k, i) => (i >= KOLOM_ANGKA ? `${k} (Rp)` : k)),
     ...paket.map((r) => r.map((v) => v ?? "–")),
   ]);
-  ws3["!cols"] = KEPALA_PAKET.map((_, i) => ({ wch: i < 5 ? 26 : i < KOLOM_ANGKA ? 14 : 16 }));
+  ws3["!cols"] = KEPALA_PAKET.map((_, i) => ({ wch: i < 8 ? 26 : i < KOLOM_ANGKA ? 14 : 16 }));
   // Rupiah sebagai angka berformat ribuan (bisa dijumlah di Excel).
   for (let r = 1; r <= paket.length; r++)
     for (let c = KOLOM_ANGKA; c < KEPALA_PAKET.length; c++) {
@@ -102,7 +108,7 @@ export function unduhDetailExcel(p: Proyek, isi: IsiBaris[], namaProvinsi: Recor
 
 const ORANYE: [number, number, number] = [178, 75, 10];
 
-export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<string, string>, pencetak: string) {
+export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<string, string>, tagging: TeksPaket, indikator: TeksPaket, pencetak: string) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   doc.setFontSize(9);
   doc.setTextColor(100);
@@ -137,7 +143,7 @@ export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<
   }
 
   // Paket: halaman mendatar, angka penuh.
-  const paket = barisPaket(p, namaProvinsi);
+  const paket = barisPaket(p, namaProvinsi, tagging, indikator);
   doc.addPage("a4", "landscape");
   doc.setFontSize(12);
   doc.setTextColor(20);
@@ -151,7 +157,7 @@ export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<
     styles: { fontSize: 6.5, cellPadding: 1.2, overflow: "linebreak" },
     headStyles: { fillColor: ORANYE, textColor: 255 },
     columnStyles: Object.fromEntries(
-      KEPALA_PAKET.map((_, i) => [i, i >= KOLOM_ANGKA - 2 ? { halign: "right" as const } : { cellWidth: i < 5 ? 26 : "auto" as const }]),
+      KEPALA_PAKET.map((_, i) => [i, i >= KOLOM_ANGKA - 2 ? { halign: "right" as const } : { cellWidth: i < 8 ? 19.5 : "auto" as const }]),
     ),
     didParseCell: (h) => {
       if (h.section === "body" && paket.length && h.row.index === paket.length - 1) h.cell.styles.fontStyle = "bold";

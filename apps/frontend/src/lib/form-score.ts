@@ -96,7 +96,8 @@ export const fmtSkor = (n: number) =>
   });
 
 // ===== Rasio Valuasi (field tipe RASIO) — SAMA dengan backend
-// src/proyek/form-skor.ts. A/B/C = total semua paket (alokasi RENCANA). =====
+// src/proyek/form-skor.ts. Dihitung per Kategori Paket berstatus UTAMA; A/B/C =
+// total paket kategori itu (alokasi RENCANA). =====
 export interface RasioConfig {
   pembilang?: string;
   penyebut?: string;
@@ -140,8 +141,24 @@ export function bandingkan(nilai: number, operator: string, standar: number) {
   }
 }
 
+/** Kategori Paket (Master Data): status & standar rasio (null = belum ditetapkan). */
+export interface KategoriPaket {
+  id: string;
+  kegiatanId: string;
+  kode: string;
+  name: string;
+  jenis: string; // UTAMA | PENDUKUNG
+  raro: number | null;
+  rairo: number | null;
+  rroiro: number | null;
+}
+export interface RingkasKategori {
+  kategori: KategoriPaket;
+  ringkas: RingkasPaket;
+}
 /** Ringkasan 1 paket utk rasio & saldo (sama dgn backend form-skor.ts). */
 export interface PaketRingkas {
+  kategori?: KategoriPaket | null;
   total: number;
   utama: boolean;
   volumeRo: number;
@@ -161,6 +178,31 @@ export function ringkasPaket(paket: PaketRingkas[]): RingkasPaket {
     satuanB: unik(utama.filter((p) => p.volumeRo).map((p) => p.satuanRo)),
     satuanC: unik(iro.filter((i) => i.volume).map((i) => i.satuan)),
   };
+}
+
+/** Total per kategori (semua status). Paket tanpa kategori tidak ikut. */
+export function ringkasPerKategori(paket: PaketRingkas[]): RingkasKategori[] {
+  const grup = new Map<string, PaketRingkas[]>();
+  for (const p of paket)
+    if (p.kategori) grup.set(p.kategori.id, [...(grup.get(p.kategori.id) ?? []), p]);
+  return [...grup.values()].map((g) => ({ kategori: g[0].kategori!, ringkas: ringkasPaket(g) }));
+}
+/** Rumus yang standarnya diisi di Kategori Paket. */
+export const STANDAR_KATEGORI: Record<string, "raro" | "rairo" | "rroiro"> = {
+  AB: "raro",
+  AC: "rairo",
+  CB: "rroiro",
+};
+export const kunciStandar = (cfg: RasioConfig | null | undefined) =>
+  STANDAR_KATEGORI[`${cfg?.pembilang}${cfg?.penyebut}`];
+/** Standar kategori utk rumus ini; rumus lain memakai standar di field. */
+export function standarRasio(
+  cfg: RasioConfig | null | undefined,
+  kategori: KategoriPaket,
+  standarField?: number | null,
+) {
+  const k = kunciStandar(cfg);
+  return k ? kategori[k] : (standarField ?? null);
 }
 
 export function hitungRasio(cfg: RasioConfig | null | undefined, r: RingkasPaket) {
@@ -215,7 +257,7 @@ export function teksRasio(
     null;
   const satuanCampur = campur(cfg?.pembilang) || campur(cfg?.penyebut);
   if (!r.A && !r.B && !r.C)
-    return { syarat, pesan: "Belum ada data paket — dihitung otomatis setelah paket diisi." };
+    return { syarat, pesan: "Belum ada data paket. Dihitung otomatis setelah paket diisi." };
   if (satuanCampur)
     return {
       syarat,

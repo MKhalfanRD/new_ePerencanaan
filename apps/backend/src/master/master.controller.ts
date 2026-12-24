@@ -14,6 +14,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/guard/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { MasterService } from './master.service';
+import type { KategoriPaketInput } from './master.service';
 
 @ApiTags('Master Data')
 @ApiBearerAuth()
@@ -557,17 +558,17 @@ export class MasterController {
     return this.masterService.deleteSumberUsulanProyek(id);
   }
 
-  // ========== CRUD KATEGORI PROYEK ==========
+  // ========== CRUD KATEGORI PAKET ==========
   @UseGuards(RolesGuard)
   @Roles('ADMINISTRATOR')
   @Post('kategori-proyek')
-  createKategoriProyek(@Body() dto: { kegiatanId?: string; name?: string }) {
+  createKategoriProyek(@Body() dto: KategoriPaketInput) {
     return this.masterService.createKategoriProyek(dto);
   }
   @UseGuards(RolesGuard)
   @Roles('ADMINISTRATOR')
   @Patch('kategori-proyek/:id')
-  updateKategoriProyek(@Param('id') id: string, @Body() dto: { name?: string }) {
+  updateKategoriProyek(@Param('id') id: string, @Body() dto: KategoriPaketInput) {
     return this.masterService.updateKategoriProyek(id, dto);
   }
   @UseGuards(RolesGuard)

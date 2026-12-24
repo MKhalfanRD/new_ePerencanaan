@@ -1059,4 +1059,5 @@ const KOLOM_DB: KolomTemplate[] = [
   { label: "SumberDana_KPBU" },
   { label: "SumberDanaAll", keterangan: "Total; kosong = dijumlah otomatis" },
   { label: "Tahun", ...W, contoh: 2026, keterangan: "Tahun alokasi" },
+  { label: "KategoriPaket", contoh: "7691.K.1", keterangan: "Kode atau nama di Master Data › Kategori Paket" },
 ];

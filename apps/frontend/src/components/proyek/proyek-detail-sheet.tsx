@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   Edit,
   CheckCheck,
@@ -55,8 +55,11 @@ import { Proyek, Paket } from "@/types";
 import { unduhDetailExcel, unduhDetailPdf } from "@/lib/export-detail";
 import { RiwayatProyek } from "./riwayat-proyek";
 import { PaketDialog } from "./paket-dialog";
+import { KEY_TAGGING, nilaiProyekTersimpan, teksTagging, useTaggingProyek } from "@/lib/tagging-paket";
+import { indikatorPaket, itemIndikator } from "@/lib/indikator";
 import { IsiUsulan, type IsiBaris } from "./isi-usulan";
 import {
+  fromFormValueRows,
   paketDariServer,
   paketKePayload,
   paketSections,
@@ -68,6 +71,7 @@ import type { FormTabNode } from "./proyek-form-dialog";
 import { statusConfig } from "@/components/shared/status-config";
 
 import { formatRupiah, formatRupiahShort } from "@/lib/format-rupiah";
+import { JenisKategori } from "./kategori-paket";
 import { cn } from "@/lib/utils";
 import { LABEL_SD, WARNA_SD } from "@/components/anggaran/saldo-kegiatan";
 import { DialogCatatan } from "./dialog-catatan";
@@ -175,6 +179,26 @@ export function ProyekDetailSheet({
       .then((r) => setTemplateTabs(r.data.tabs))
       .catch(() => setTemplateTabs(undefined));
   }, [open, kegiatanPaket]);
+  const tagging = useTaggingProyek(templateTabs, nilaiProyekTersimpan(proyek), kegiatanPaket);
+  // Tagging yang dicentang 1 paket: [label kelompok, isi][] (kelompok kosong tidak ikut).
+  const taggingPaket = (pk: Paket): [string, string][] => {
+    const isian = fromFormValueRows(pk.formValues);
+    return paketSections(templateTabs)
+      .flatMap((s) => s.items)
+      .filter((i) => KEY_TAGGING.includes(i.key))
+      .flatMap((i) => {
+        const kode = isian[i.key]?.value;
+        const isi = (tagging[i.key] ?? []).filter((o) => Array.isArray(kode) && (kode as unknown[]).includes(o.kode));
+        return isi.length
+          ? [[i.label, isi.map(i.key === "paketTagMasalah" ? (o) => o.label : teksTagging).join("; ")] as [string, string]]
+          : [];
+      });
+  };
+  const teksTaggingPaket = (pk: Paket) => taggingPaket(pk).map(([l, isi]) => `${l}: ${isi}`).join("\n");
+  const indikator = itemIndikator(templateTabs);
+  const isiIndikator = (pk: Paket) =>
+    indikatorPaket(indikator, { name: pk.name, kode: pk.kategori?.kode, formValues: fromFormValueRows(pk.formValues) });
+  const teksIndikatorPaket = (pk: Paket) => isiIndikator(pk).map((i) => `${i.label}: ${i.teks}`).join("\n");
   const [namaProvinsi, setNamaProvinsi] = useState<Record<string, string>>({});
   // Baris Isi usulan (teks) dari komponen IsiUsulan — dipakai export.
   const isiRef = useRef<IsiBaris[]>([]);
@@ -274,10 +298,10 @@ export function ProyekDetailSheet({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => unduhDetailExcel(proyek, isiRef.current, namaProvinsi, user?.name ?? "-")}>
+                <DropdownMenuItem onClick={() => unduhDetailExcel(proyek, isiRef.current, namaProvinsi, teksTaggingPaket, teksIndikatorPaket, user?.name ?? "-")}>
                   <FileSpreadsheet size={14} className="mr-2" /> Export ke Excel
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => unduhDetailPdf(proyek, isiRef.current, namaProvinsi, user?.name ?? "-")}>
+                <DropdownMenuItem onClick={() => unduhDetailPdf(proyek, isiRef.current, namaProvinsi, teksTaggingPaket, teksIndikatorPaket, user?.name ?? "-")}>
                   <FileDown size={14} className="mr-2" /> Export ke PDF
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -476,6 +500,7 @@ export function ProyekDetailSheet({
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-semibold">{pk.name}</p>
                           <p className="truncate text-xs text-muted-foreground">
+                            {!pk.kategori && <span className="text-warn-ink">Kategori belum diisi · </span>}
                             <span className="font-mono">RO {pk.ro.code}</span> · {pk.ro.name}
                           </p>
                         </div>
@@ -552,6 +577,16 @@ export function ProyekDetailSheet({
                           <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-[7rem_minmax(0,1fr)_7rem_minmax(0,1fr)] sm:gap-y-2 [&>dd]:mb-1.5 sm:[&>dd]:mb-0 [&>dt]:text-muted-foreground">
                             <dt className="text-muted-foreground">Satker</dt>
                             <dd>{pk.satker?.name ?? "—"}</dd>
+                            <dt className="text-muted-foreground">Kategori</dt>
+                            <dd>
+                              {pk.kategori ? (
+                                <span className="inline-flex flex-wrap items-center gap-1.5">
+                                  {pk.kategori.name} <JenisKategori jenis={pk.kategori.jenis} />
+                                </span>
+                              ) : (
+                                <span className="text-warn-ink">Kategori belum diisi</span>
+                              )}
+                            </dd>
                             <dt className="text-muted-foreground">KRO / RO</dt>
                             <dd>
                               {pk.ro.kro.code}.{pk.ro.code} — {pk.ro.name}
@@ -586,6 +621,24 @@ export function ProyekDetailSheet({
                                   : `${pk.tipeKoordinat === "GARIS" ? "Garis" : "Poligon"} · ${pk.coordinates?.length ?? 0} titik`)}
                             </dd>
                           </dl>
+                          {taggingPaket(pk).length + isiIndikator(pk).length > 0 && (
+                            <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-y-2">
+                              {taggingPaket(pk).map(([label, isi]) => (
+                                <Fragment key={label}>
+                                  <dt className="text-muted-foreground">{label}</dt>
+                                  <dd className="mb-1.5 sm:mb-0">{isi}</dd>
+                                </Fragment>
+                              ))}
+                              {isiIndikator(pk).length > 0 && (
+                                <>
+                                  <dt className="text-muted-foreground">Aset dan kinerja</dt>
+                                  <dd className="mb-1.5 sm:mb-0">
+                                    {isiIndikator(pk).map((i) => `${i.label} ${i.teks}`).join("; ")}
+                                  </dd>
+                                </>
+                              )}
+                            </dl>
+                          )}
                           {rencanaPaket.length === 0 ? (
                             <div className="rounded-lg border-2 border-dashed p-4 text-center text-muted-foreground">
                               Belum ada alokasi anggaran
@@ -709,6 +762,9 @@ export function ProyekDetailSheet({
         }}
         paketLain={paket.filter((x) => x.id !== editPaket?.id).flatMap(ringkasPaketServer)}
         proyekId={proyek.id}
+        tagging={tagging}
+        proyekTersimpan
+        indikator={indikator}
         alokasiLain={paket
           .filter((x) => x.id !== editPaket?.id)
           .flatMap((x) => (x.alokasi ?? []).filter((a) => a.status === "RENCANA"))}

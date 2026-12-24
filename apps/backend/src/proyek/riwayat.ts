@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { storedValue } from '../common/form-value-rows';
+import { KEY_TAGGING, labelTagging } from '../paket/tagging';
 import { LABEL_STATUS } from './alur-status';
+import { KonfigIndikator, teksIndikator } from './indikator';
 
 /**
  * Riwayat proyek (docs-planning/flowchart-riwayat-proyek.pdf): potret seluruh
@@ -119,6 +121,7 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
         include: {
           ro: { include: { kro: true, satuan: true } },
           satker: true,
+          kategori: true,
           indikatorRo: { include: { indikatorRo: true } },
           formValues: { include: { item: true, option: true } },
           alokasi: { include: { komponen: true } },
@@ -154,6 +157,7 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
   // Isian kolom tambahan admin (proyek & paket).
   const nilaiIsian = (fv: any) => {
     const v = storedValue(fv);
+    if (fv.item.fieldType === 'INDIKATOR') return teksIndikator(fv.item.indikator as KonfigIndikator | null, v);
     const opsi = tab.get(fv.item.key)?.options;
     if (Array.isArray(v)) return v.map((x) => opsi?.get(String(x)) ?? String(x)).join(', ');
     if (typeof v === 'boolean') return yaTidak(v);
@@ -180,12 +184,26 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
   for (const d of p.dokumenPendukung)
     isi(`dok:${d.id}`, 'Dokumen', (d.formItemId && labelItemId.get(d.formItemId)) || 'Dokumen pendukung', d.fileName);
 
+  // Kode tagging paket -> label (mis. "PKPN: Giant Sea Wall").
+  const kodeTagging = (fv: any): string[] =>
+    KEY_TAGGING.includes(fv.item.key) ? ([storedValue(fv) ?? []].flat() as string[]) : [];
+  const labelTag = await labelTagging(
+    db,
+    p.paket.flatMap((k: any) => k.formValues.flatMap(kodeTagging)),
+    [...tab].map(([key, t]) => ({
+      key,
+      label: t.label,
+      options: [...t.options].map(([value, label]) => ({ value, label })),
+    })),
+  );
+
   // Paket, alokasi per tahun, realisasi.
   for (const k of p.paket) {
     const n = k.name || 'Paket';
     const pk = (sub: string) => `pk:${k.id}:${sub}`;
     isi(pk('nama'), 'Paket', `${n} › Nama paket`, k.name);
     isi(pk('satker'), 'Paket', `${n} › Satker`, k.satker?.name);
+    isi(pk('kategori'), 'Paket', `${n} › Kategori paket`, k.kategori?.name);
     isi(pk('ro'), 'Paket', `${n} › KRO / RO`, k.ro ? `${k.ro.kro?.code}.${k.ro.code} ${k.ro.name}` : null);
     isi(pk('iro'), 'Paket', `${n} › Indikator RO`, k.indikatorRo?.[0]?.indikatorRo?.nama);
     isi(
@@ -202,7 +220,15 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
         ? 'Sama dengan lokasi proyek'
         : [k.villageName, k.districtName, k.cityName, k.provinceName].filter(Boolean).join(', ') || 'Lokasi sendiri',
     );
-    for (const fv of k.formValues) isi(pk(`fv:${fv.item.key}`), 'Paket', `${n} › ${fv.item.label}`, nilaiIsian(fv));
+    for (const fv of k.formValues)
+      isi(
+        pk(`fv:${fv.item.key}`),
+        'Paket',
+        `${n} › ${fv.item.label}`,
+        KEY_TAGGING.includes(fv.item.key)
+          ? kodeTagging(fv).map((x) => labelTag.get(x)).join(', ')
+          : nilaiIsian(fv),
+      );
     for (const a of k.alokasi) {
       const real = a.status === 'REALISASI';
       const bagian = real ? 'Realisasi' : 'Alokasi';

@@ -3,13 +3,13 @@
 import React from "react";
 import type { FieldControlValue } from "@/components/master/field-control";
 import { Label } from "@/components/ui/label";
-import type { PaketRingkas } from "@/lib/form-score";
+import type { KategoriPaket, PaketRingkas } from "@/lib/form-score";
 import type { Komponen, Paket, RO } from "@/types";
 import type { FormItemNode, FormTabNode } from "./proyek-form-dialog";
 
 /**
  * Tab "Pemaketan" format baru. Bagian bertanda `perPaket` = kartu di dialog
- * paket (diisi per paket), sisanya diisi sekali per proyek (saldo, kategori,
+ * paket (diisi per paket), sisanya diisi sekali per proyek (saldo,
  * izin satker, daftar paket). Key di bawah = field inti (renderer khusus,
  * tidak bisa dihapus dari kanvas); field lain = custom -> paket_form_value.
  */
@@ -21,12 +21,18 @@ export type FormValuesMap = Record<string, FieldControlValue>;
 export const PAKET_BAKU_KEYS = [
   "paketSatker",
   "paketName",
+  "paketKategori",
   "paketRo",
   "paketIndikatorRo",
   "paketTahun",
   "paketAlokasi",
   "paketLokasiRo",
   "paketLokasi",
+  // Tagging: dicentang dari isian proyek (lib/tagging-paket.ts).
+  "paketTagMasalah",
+  "paketTagDokumen",
+  "paketTagDasar",
+  "paketTagTematik",
 ];
 export const PEMAKETAN_PROYEK_KEYS = [
   "saldoVolumeRo",
@@ -38,7 +44,6 @@ export const PEMAKETAN_PROYEK_KEYS = [
 export const PEMAKETAN_INTI_KEYS = new Set([
   ...PAKET_BAKU_KEYS,
   ...PEMAKETAN_PROYEK_KEYS,
-  "kategoriProyek",
 ]);
 // Kolom NOT NULL / inti paket — selalu wajib.
 export const PAKET_ALWAYS_REQUIRED_KEYS = ["paketName", "paketRo", "paketTahun"];
@@ -58,6 +63,7 @@ export interface PaketIsian {
   id?: string;
   kodePaket?: string;
   satkerId?: string;
+  kategoriId?: string;
   name: string;
   roId: string;
   lokasiRo: string[];
@@ -101,6 +107,7 @@ export function paketDariServer(p: Paket): PaketIsian {
     id: p.id,
     kodePaket: p.kodePaket,
     satkerId: p.satkerId ?? undefined,
+    kategoriId: p.kategoriId ?? undefined,
     name: p.name,
     roId: p.roId,
     lokasiRo: p.lokasiRo ?? [],
@@ -154,6 +161,7 @@ export function paketKePayload(p: PaketIsian) {
     name: p.name,
     roId: p.roId,
     satkerId: p.satkerId || undefined,
+    kategoriId: p.kategoriId || undefined,
     lokasiRo: p.lokasiRo,
     indikatorRoId: p.indikatorRoId || undefined,
     satuanIro: p.satuanIro || undefined,
@@ -183,9 +191,12 @@ export function ringkasIsianPaket(
   p: PaketIsian,
   roList: RO[],
   komponenList: Komponen[],
+  kategoriList: KategoriPaket[] = [],
 ): PaketRingkas[] {
+  const kategori = kategoriList.find((k) => k.id === p.kategoriId);
   const satuanRo = roList.find((r) => r.id === p.roId)?.satuan?.name;
   return alokasiDalamRentang(p).map((a) => ({
+    kategori,
     total: totalAlokasi(a),
     utama: (komponenList.find((k) => k.id === a.komponenId)?.jenis ?? "UTAMA") === "UTAMA",
     volumeRo: a.volumeRo ?? 0,
@@ -199,6 +210,7 @@ export function ringkasPaketServer(p: Paket): PaketRingkas[] {
   return (p.alokasi ?? [])
     .filter((a) => a.status === "RENCANA")
     .map((a) => ({
+      kategori: p.kategori,
       total: Number(a.total ?? 0),
       utama: (a.komponen?.jenis ?? "UTAMA") === "UTAMA",
       volumeRo: Number(a.outputTarget ?? 0),
@@ -239,8 +251,8 @@ export function fromFormValueRows(
 ): FormValuesMap {
   const map: FormValuesMap = {};
   for (const fv of rows ?? []) {
-    // Checkbox multi-pilih dari master disimpan sebagai JSON array.
-    if (fv.item.fieldType === "CHECKBOX" && fv.valueText?.startsWith("[")) {
+    // Checkbox multi-pilih & indikator proyek disimpan sebagai JSON array.
+    if (["CHECKBOX", "INDIKATOR"].includes(fv.item.fieldType ?? "") && fv.valueText?.startsWith("[")) {
       try {
         map[fv.item.key] = { value: JSON.parse(fv.valueText) };
         continue;
@@ -280,18 +292,23 @@ export function PaketLabel({ item, htmlFor }: { item: FormItemNode; htmlFor?: st
 const CONTOH: Record<string, string[]> = {
   paketSatker: ["Pilih satker"],
   paketName: ["Nama paket"],
+  paketKategori: ["Kategori kegiatan ini · Utama / Pendukung"],
   paketRo: ["KRO", "RO"],
   paketLokasiRo: ["Pilih provinsi (bisa lebih dari satu)"],
   paketIndikatorRo: ["Indikator RO", "Satuan"],
   paketTahun: ["Tahun mulai", "Tahun selesai"],
   paketAlokasi: ["Per tahun: komponen utama/pendukung", "Vol RO", "Vol IRO", "Sumber dana"],
   paketLokasi: ["Sama dengan lokasi proyek? Ya / Tidak (peta)"],
+  paketTagMasalah: ["Centang dari Pokok Permasalahan yang diisi di proyek"],
+  paketTagDokumen: ["Centang dari dokumen di Kesiapan Teknis proyek"],
+  paketTagDasar: ["Centang dari isian Dasar Pelaksanaan proyek"],
+  paketTagTematik: ["Centang dari isian Tematik proyek (RPJMN, RENJA, PKPN, SIPRO, dll.)"],
   saldoVolumeRo: ["0", "Dipakai … · sisa …"],
   saldoVolumeIro: ["0", "Dipakai … · sisa …"],
   satkerBolehUbahPaket: ["Saklar ya / tidak"],
   daftarPaket: ["Tabel paket: Satker · Nama paket · Tahun · Alokasi", "+ Tambah paket"],
 };
-const LEBAR = new Set(["paketAlokasi", "paketIndikatorRo", "paketLokasi", "daftarPaket", "paketRo"]);
+const LEBAR = new Set(["paketKategori", "paketAlokasi", "paketIndikatorRo", "paketLokasi", "daftarPaket", "paketRo", "paketTagMasalah", "paketTagDokumen", "paketTagDasar", "paketTagTematik"]);
 
 export function PemaketanBakuPreview({ item }: { item: FormItemNode }) {
   const isi = CONTOH[item.key] ?? [item.label];

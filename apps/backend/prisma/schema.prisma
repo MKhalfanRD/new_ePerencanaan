@@ -181,6 +181,14 @@ model KategoriProyek {
   kode       String   @db.VarChar(60)
   name       String   @db.VarChar(150)
   order      Int      @default(0) @db.SmallInt
+  /// UTAMA = dihitung di Valuasi, PENDUKUNG = tidak.
+  jenis      String   @default("UTAMA") @db.VarChar(10)
+  /// Standar rasio Valuasi (kosong = belum ditetapkan, belum ada skor).
+  raro       Float?
+  rairo      Float?
+  rroiro     Float?
+
+  paket Paket[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -529,6 +537,8 @@ enum FormFieldType {
   UPLOAD
   // Rasio Valuasi: dihitung otomatis dari total paket (lihat FormItem.rasio).
   RASIO
+  // Baris Eksisting/Pengembangan/Total tab Aset dan Kinerja (FormItem.indikator).
+  INDIKATOR
 }
 
 // Lebar tampilan field di grid form — nullable = ikut heuristik otomatis
@@ -642,6 +652,10 @@ model FormItem {
   // operator: "<"|"<="|">"|">="|"=", satuan: "rp"|"ribu"|"juta"|"miliar"}.
   // Standar = thresholdValue; bobot kalau terpenuhi = score.
   rasio Json?
+  // Field tipe INDIKATOR: {satuan, kategori: kode Kategori Paket[] (kosong =
+  // diisi di proyek saja), gabung: "JUMLAH"|"PROYEK", tanpaEksisting, turun}.
+  // Lihat src/proyek/indikator.ts.
+  indikator Json?
   // Override label bagian dalam field gabungan, mis. Tematik
   // {"pn": "...", "pp": "...", "kp": "..."} — null = label default.
   subLabels Json?
@@ -940,6 +954,9 @@ model Proyek {
   // tagging/kriteria teknis tiap kali proyek disimpan (jangan diisi manual
   // dari client, lihat src/proyek/evaluasi-deteksi.ts).
   skorEvaluasi Decimal? @db.Decimal(6, 4)
+  // Nilai per tab (RincianTab[]). Terisi + status APPROVED = skor terkunci,
+  // tidak ikut berubah saat aturan form diubah.
+  rincianSkor Json?
 
   createdById String
   createdBy   User   @relation(fields: [createdById], references: [id])
@@ -1006,6 +1023,10 @@ model Paket {
   // Satker pelaksana (master Satker di bawah balai proyek).
   satkerId String?
   satker   Satker? @relation(fields: [satkerId], references: [id], onDelete: SetNull)
+
+  // Kategori Paket (master per kegiatan) — dasar rasio Valuasi.
+  kategoriId String?
+  kategori   KategoriProyek? @relation(fields: [kategoriId], references: [id], onDelete: SetNull)
 
   // Format lama — tidak diisi lagi dari form, disimpan utk data lama.
   jenis           JenisPaket?

@@ -15,8 +15,10 @@ import {
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { kondisiTerpenuhi } from "@/lib/form-condition";
-import { fmtSkor, fmtRupiahRingkas, ringkasPaket, teksRasio } from "@/lib/form-score";
+import { fmtSkor, fmtRupiahRingkas, ringkasPaket, ringkasPerKategori } from "@/lib/form-score";
+import { isiRasio } from "./kategori-paket";
 import { rowsForItem, useSourceData } from "@/lib/option-sources";
+import { angkaIndikator, hitungIndikator, indikatorTampil } from "@/lib/indikator";
 import type { Proyek } from "@/types";
 import type { FormItemNode, FormTabNode } from "./proyek-form-dialog";
 import { fromFormValueRows, ringkasPaketServer } from "./paket-template";
@@ -129,13 +131,15 @@ export function IsiUsulan({
   const isian = useMemo(() => fromFormValueRows(proyek.formValues), [proyek.formValues]);
   const paket = useMemo(() => proyek.paket ?? [], [proyek.paket]);
   const ringkas = useMemo(() => ringkasPaket(paket.flatMap(ringkasPaketServer)), [paket]);
+  const perKategori = useMemo(() => ringkasPerKategori(paket.flatMap(ringkasPaketServer)), [paket]);
   const semuaItem = (tabs ?? []).flatMap((t) => t.sections.flatMap((s) => s.items));
   const sourceData = useSourceData(semuaItem.map((i) => i.optionSource));
   const dokumen = proyek.dokumenPendukung ?? [];
 
   // Nilai mentah 1 kolom (bawaan = kolom proyek, tambahan = isian per kolom) — utk syarat tampil.
   const mentah = (key: string): unknown =>
-    key in proyek ? (proyek as unknown as Record<string, unknown>)[key] : isian[key]?.value;
+    key === "paketKategori" ? perKategori.map((k) => k.kategori.kode)
+    : key in proyek ? (proyek as unknown as Record<string, unknown>)[key] : isian[key]?.value;
 
   const nilaiBawaan = (item: FormItemNode): Nilai | typeof LEWATI | undefined => {
     const p = proyek;
@@ -217,23 +221,26 @@ export function IsiUsulan({
     return undefined; // bukan kolom bawaan
   };
 
+  const paketIndikator = useMemo(
+    () => paket.map((p) => ({ name: p.name, kode: p.kategori?.kode, formValues: fromFormValueRows(p.formValues) })),
+    [paket],
+  );
+  const nilaiIndikator = (item: FormItemNode): Nilai => {
+    const h = hitungIndikator(item, isian[item.key]?.value, paketIndikator);
+    if (h.total == null) return null;
+    const s = item.indikator?.satuan ?? "";
+    return [
+      !item.indikator?.tanpaEksisting && `Eksisting ${h.eksisting == null ? "–" : angkaIndikator(h.eksisting)}`,
+      `Pengembangan ${h.pengembangan == null ? "–" : angkaIndikator(h.pengembangan)}`,
+      `Total ${angkaIndikator(h.total)} ${s}`.trim(),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
+
   const nilaiTambahan = (item: FormItemNode): Nilai => {
-    if (item.fieldType === "RASIO" || item.thresholdValue != null) {
-      const info = teksRasio(item.rasio, item.thresholdValue, ringkas) as {
-        teks?: string;
-        pesan?: string;
-        terpenuhi?: boolean;
-      };
-      if (!info.teks) return <span className="text-muted-foreground">{info.pesan ?? "–"}</span>;
-      return (
-        <>
-          {info.teks}{" "}
-          <span className={info.terpenuhi ? "font-medium text-ok" : "font-medium text-destructive"}>
-            · {info.terpenuhi ? "Terpenuhi" : "Belum terpenuhi"}
-          </span>
-        </>
-      );
-    }
+    if (item.fieldType === "INDIKATOR") return nilaiIndikator(item);
+    if (item.fieldType === "RASIO") return isiRasio(item, perKategori);
     if (item.fieldType === "UPLOAD") {
       const d = dokumen.find((x) => x.formItemId === item.id);
       return d ? <Berkas d={d} /> : null;
@@ -280,20 +287,32 @@ export function IsiUsulan({
     if (tab.key === "identitas" && proyek.kegiatan)
       out.push({ id: "kegiatan", label: "Kegiatan", kolom: "Kegiatan", jenis: "bawaan", nilai: `${proyek.kegiatan.code} · ${proyek.kegiatan.name}` });
     if (tab.key === "valuasi") {
-      out.push(
-        { id: "A", label: "A · Total anggaran", kolom: "A · Total anggaran", jenis: "otomatis", nilai: ringkas.A ? fmtRupiahRingkas(ringkas.A) : null, isiPenuh: ringkas.A ? rupiahPenuh(ringkas.A) : undefined },
-        { id: "B", label: "B · Total volume RO (utama)", kolom: "B · Total volume RO (utama)", jenis: "otomatis", nilai: ringkas.B ? `${angka(ringkas.B)} ${ringkas.satuanB.join("/")}` : null },
-        { id: "C", label: "C · Total volume IRO (utama)", kolom: "C · Total volume IRO (utama)", jenis: "otomatis", nilai: ringkas.C ? `${angka(ringkas.C)} ${ringkas.satuanC.join("/")}` : null },
-      );
+      for (const { kategori: k, ringkas: r } of perKategori.filter((x) => x.kategori.jenis === "UTAMA"))
+        out.push({
+          id: k.id,
+          label: `${k.kode} · ${k.name}`,
+          kolom: `${k.kode} · ${k.name}`,
+          jenis: "otomatis",
+          nilai: `${fmtRupiahRingkas(r.A)} · RO ${angka(r.B)} ${r.satuanB.join("/")} · IRO ${angka(r.C)} ${r.satuanC.join("/")}`.trim(),
+          isiPenuh: `${rupiahPenuh(r.A)} · RO ${angka(r.B)} ${r.satuanB.join("/")} · IRO ${angka(r.C)} ${r.satuanC.join("/")}`.trim(),
+        });
+      const tanpa = paket.filter((pk) => !pk.kategoriId).length;
+      if (tanpa)
+        out.push({ id: "tanpa", label: "Belum dihitung", kolom: "Belum dihitung", jenis: "otomatis", nilai: `${tanpa} paket belum punya kategori` });
     }
     for (const s of tab.sections) {
       if (s.perPaket || !tampil(s)) continue; // bagian per paket tampil di daftar Paket
       const keys = new Set(s.items.map((i) => i.key));
       const pohon = (item: FormItemNode, anak: boolean) => {
         if (!tampil(item)) return;
+        if (
+          item.fieldType === "INDIKATOR" &&
+          !indikatorTampil(item, isian[item.key]?.value, paketIndikator.map((p) => p.kode))
+        )
+          return;
         const bawaan = nilaiBawaan(item);
         if (bawaan !== LEWATI) {
-          const tambahan = bawaan === undefined;
+          const tambahan = bawaan === undefined && item.fieldType !== "INDIKATOR";
           out.push({
             id: item.id,
             anak,
@@ -307,7 +326,7 @@ export function IsiUsulan({
                 )}
               </>
             ),
-            nilai: tambahan ? nilaiTambahan(item) : (bawaan as Nilai),
+            nilai: bawaan === undefined ? nilaiTambahan(item) : (bawaan as Nilai),
             kolom: item.label,
             jenis: tambahan ? "tambahan" : "bawaan",
             isiPenuh: item.key === "daftarPaket" ? `${paket.length} paket · ${rupiahPenuh(ringkas.A)}` : undefined,

@@ -1,13 +1,15 @@
 "use client";
 
+import { pengembanganDiProyek, type KonfigIndikator } from "@/lib/indikator";
 import { useEffect } from "react";
 import { Paperclip, Upload } from "lucide-react";
 import { OPTION_SOURCES } from "@/lib/option-sources";
 import {
   SUMBER_RASIO,
-  teksRasio,
+  SIMBOL_OPERATOR,
+  fmtSkor,
+  kunciStandar,
   type RasioConfig,
-  type RingkasPaket,
 } from "@/lib/form-score";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -71,10 +73,12 @@ export interface FieldControlItem {
   optionSource?: string | null;
   // Field RASIO (lihat lib/form-score.ts teksRasio).
   rasio?: RasioConfig | null;
+  // Field INDIKATOR (lihat lib/indikator.ts).
+  indikator?: KonfigIndikator | null;
 }
 export type FieldControlValue = {
-  // string[] = checkbox multi-pilih dari master.
-  value?: string | boolean | number | string[];
+  // string[] = checkbox multi-pilih; (number|null)[] = [eksisting, pengembangan] indikator.
+  value?: string | boolean | number | string[] | (number | null)[];
   note?: string;
 };
 
@@ -88,7 +92,6 @@ export function FieldControl({
   onUpload,
   onRemoveUpload,
   sourceRows,
-  ringkasPaket,
 }: {
   item: FieldControlItem;
   mode: "preview" | "fill";
@@ -104,8 +107,6 @@ export function FieldControl({
   onUpload?: (files: File[]) => void;
   onRemoveUpload?: () => void;
   sourceRows?: { value: string; label: string }[];
-  // Total semua paket (A/B/C) — dipakai field RASIO.
-  ringkasPaket?: RingkasPaket;
 }) {
   const preview = mode === "preview";
 
@@ -120,7 +121,7 @@ export function FieldControl({
     const ada = new Set(sourceRows.map((r) => r.value));
     const v = value?.value;
     if (Array.isArray(v)) {
-      const sisa = v.filter((x) => ada.has(x));
+      const sisa = (v as string[]).filter((x) => ada.has(x));
       if (sisa.length !== v.length) onChange({ value: sisa });
     } else if (v != null && v !== "" && !ada.has(String(v))) {
       onChange({ value: undefined });
@@ -130,40 +131,56 @@ export function FieldControl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rowsKey, nilaiKey, preview]);
 
-  // Rasio Valuasi — dihitung otomatis dari total semua paket, user tidak
-  // mengetik apa pun. Kanvas admin (preview) menampilkan rumusnya.
-  if (item.fieldType === "RASIO" || item.thresholdValue != null) {
-    const kosong = { A: 0, B: 0, C: 0, satuanB: [], satuanC: [] };
-    const info = teksRasio(item.rasio, item.thresholdValue, ringkasPaket ?? kosong);
+  // Rasio Valuasi — dihitung otomatis per Kategori Paket (form user:
+  // ValuasiPerKategori). Di sini cuma kartu rumus utk kanvas admin.
+  if (item.fieldType === "RASIO") {
     const sumber = (h?: string) =>
       h ? `${h} · ${SUMBER_RASIO[h]?.split(" (")[0] ?? h}` : "?";
+    const kunci = kunciStandar(item.rasio);
     return (
       <div className="space-y-2">
         <FieldLabel item={item} />
-        <div className="space-y-1 rounded-md border border-dashed bg-muted/40 px-3 py-2 text-xs">
-          {preview || !ringkasPaket ? (
-            <p className="text-muted-foreground">
-              Dihitung otomatis: {sumber(item.rasio?.pembilang)} :{" "}
-              {sumber(item.rasio?.penyebut)}
-            </p>
-          ) : info.teks ? (
-            <p className="text-sm font-medium text-foreground">{info.teks}</p>
-          ) : (
-            <p className="text-muted-foreground">{info.pesan}</p>
-          )}
-          <p className="text-[11px] text-muted-foreground">
-            {!preview && ringkasPaket && info.teks && (
-              <span
-                className={
-                  info.terpenuhi ? "font-semibold text-ok" : "font-semibold text-destructive"
-                }
-              >
-                {info.terpenuhi ? "✓ Terpenuhi" : "✗ Belum terpenuhi"} ·{" "}
-              </span>
-            )}
-            Terpenuhi kalau hasil {info.syarat}
+        <div className="space-y-1 rounded-md border border-dashed bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          <p>
+            Dihitung per kategori paket Utama: {sumber(item.rasio?.pembilang)} :{" "}
+            {sumber(item.rasio?.penyebut)}
+          </p>
+          <p className="text-[11px]">
+            Lolos kalau hasil {SIMBOL_OPERATOR[item.rasio?.operator ?? "<"]}{" "}
+            {kunci
+              ? `standar ${kunci.toUpperCase()} di Kategori Paket`
+              : fmtSkor(item.thresholdValue ?? 0)}
           </p>
         </div>
+      </div>
+    );
+  }
+
+  // Indikator Aset dan Kinerja — form user: TabelIndikator. Di sini kartu
+  // contoh utk kanvas admin.
+  if (item.fieldType === "INDIKATOR") {
+    const cfg = item.indikator;
+    const s = cfg?.satuan || "satuan?";
+    const kategori = cfg?.kategori ?? [];
+    return (
+      <div className="space-y-2">
+        <FieldLabel item={item} />
+        <div className="flex gap-2 text-xs text-muted-foreground">
+          {[
+            cfg?.tanpaEksisting ? null : `Eksisting (${s})`,
+            `${pengembanganDiProyek(cfg) ? "Pengembangan" : "Dari paket"} (${s})`,
+            `Total (${s})`,
+          ]
+            .filter(Boolean)
+            .map((t) => (
+              <div key={t} className="min-w-0 flex-1 truncate rounded-md border border-dashed bg-muted/40 px-3 py-2">
+                {t}
+              </div>
+            ))}
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          {kategori.length ? `Diisi paket berkategori ${kategori.join(", ")}` : "Diisi di proyek saja"}
+        </p>
       </div>
     );
   }
@@ -201,7 +218,7 @@ export function FieldControl({
     case "CHECKBOX":
       if (item.optionSource || item.options.length) {
         // Centang multi-pilih: dari baris master atau pilihan ketik sendiri.
-        const picked = Array.isArray(value?.value) ? value.value : [];
+        const picked = Array.isArray(value?.value) ? (value.value as string[]) : [];
         const rows = item.optionSource
           ? (sourceRows ?? [])
           : item.options

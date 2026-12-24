@@ -2,11 +2,13 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChartNoAxesColumnIncreasing,
   Check,
   Loader2,
   MapPin,
   Package,
   Plus,
+  Tag,
   Target,
   Wallet,
   X,
@@ -36,7 +38,11 @@ import { FieldControl } from "@/components/master/field-control";
 import { LokasiPeta } from "@/components/map/lokasi-peta";
 import { CascadingWilayah } from "@/components/map/cascading-wilayah";
 import { rowsForItem, useSourceData } from "@/lib/option-sources";
-import { ringkasPaket, type PaketRingkas } from "@/lib/form-score";
+import { ringkasPaket, type KategoriPaket, type PaketRingkas } from "@/lib/form-score";
+import { KEY_TAGGING, type TaggingProyek } from "@/lib/tagging-paket";
+import { cocokKategori } from "@/lib/indikator";
+import { JenisKategori } from "./kategori-paket";
+import { InputSatuan } from "./tabel-indikator";
 import { formatRupiah } from "@/lib/format-rupiah";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api";
@@ -135,6 +141,7 @@ function terisi(p: PaketIsian, key: string): boolean {
   switch (key) {
     case "paketSatker": return !!p.satkerId;
     case "paketName": return !!p.name.trim();
+    case "paketKategori": return !!p.kategoriId;
     case "paketRo": return !!p.roId;
     case "paketLokasiRo": return p.lokasiRo.length > 0;
     case "paketIndikatorRo": return !!p.indikatorRoId;
@@ -158,12 +165,13 @@ const ikonKartu = (s: PaketSection) => {
   const keys = new Set(s.items.map((i) => i.key));
   if (keys.has("paketAlokasi") || keys.has("paketTahun")) return Wallet;
   if (keys.has("paketLokasi")) return MapPin;
+  if (KEY_TAGGING.some((k) => keys.has(k))) return Tag;
   if (keys.has("paketIndikatorRo") || keys.has("paketLokasiRo"))
     return Target;
   return Package;
 };
 // Field inti yang memakan satu baris penuh.
-const LEBAR = new Set(["paketRo", "paketIndikatorRo", "paketAlokasi", "paketLokasi", "paketLokasiRo"]);
+const LEBAR = new Set(["paketKategori", "paketRo", "paketIndikatorRo", "paketAlokasi", "paketLokasi", "paketLokasiRo", ...KEY_TAGGING]);
 function JenisBadge({ jenis }: { jenis?: string }) {
   const pendukung = jenis === "PENDUKUNG";
   return (
@@ -186,6 +194,11 @@ const LABEL_SUMBER: Record<SumberDana, string> = {
   kpbu: "KPBU",
 };
 
+const tanpaIndikator = (map: PaketIsian["formValues"], buang: FormItemNode[]) => {
+  const keys = new Set(buang.map((i) => i.key));
+  return Object.fromEntries(Object.entries(map).filter(([k]) => !keys.has(k)));
+};
+
 export function PaketDialog({
   open,
   onClose,
@@ -201,6 +214,9 @@ export function PaketDialog({
   paketLain,
   proyekId,
   alokasiLain = [],
+  tagging,
+  proyekTersimpan = false,
+  indikator = [],
   breadcrumb,
 }: {
   open: boolean;
@@ -222,6 +238,12 @@ export function PaketDialog({
   proyekId?: string;
   /** Alokasi paket lain di proyek ini — bagian "lain" saldo kegiatan. */
   alokasiLain?: BarisDana[];
+  /** Pilihan tagging dari isian proyek. */
+  tagging: TaggingProyek;
+  /** Pilihan tagging dibaca dari proyek tersimpan (bukan isian yang belum disimpan). */
+  proyekTersimpan?: boolean;
+  /** Indikator tab Aset dan Kinerja; tampil yang cocok dengan kategori paket. */
+  indikator?: FormItemNode[];
   breadcrumb?: { label: string; onClick?: () => void }[];
 }) {
   const [p, setP] = useState<PaketIsian>(paketKosong(satkerTerkunci));
@@ -302,11 +324,38 @@ export function PaketDialog({
 
   const sourceData = useSourceData(
     sections.flatMap((s) =>
-      s.items.filter((i) => !PAKET_BAKU_KEYS.includes(i.key)).map((i) => i.optionSource),
+      s.items
+        .filter((i) => i.key === "paketKategori" || !PAKET_BAKU_KEYS.includes(i.key))
+        .map((i) => i.optionSource),
     ),
   );
+  const kategoriList = ((sourceData.kategoriProyek ?? []) as KategoriPaket[]).filter(
+    (k) => k.kegiatanId === kegiatanId,
+  );
+  const kategori = kategoriList.find((k) => k.id === p.kategoriId);
+  const indikatorCocok = indikator.filter((i) => cocokKategori(i, kategori?.kode));
+  const isiIndikator = (key: string) => {
+    const v = p.formValues[key]?.value;
+    return typeof v === "number" ? v : undefined;
+  };
+  const indikatorTerisi = indikatorCocok.filter((i) => isiIndikator(i.key) != null).length;
+  // Ganti kategori: isian indikator yang tidak cocok lagi dikosongkan (dengan konfirmasi).
+  const gantiKategori = (id: string) => {
+    const kode = kategoriList.find((k) => k.id === id)?.kode;
+    const hilang = indikator.filter((i) => isiIndikator(i.key) != null && !cocokKategori(i, kode));
+    if (
+      hilang.length &&
+      !window.confirm(
+        `Isian indikator ini tidak cocok dengan kategori baru dan akan dikosongkan: ${hilang.map((i) => i.label).join(", ")}. Lanjutkan?`,
+      )
+    )
+      return;
+    setP((cur) => ({ ...cur, kategoriId: id, formValues: tanpaIndikator(cur.formValues, hilang) }));
+  };
   const nilaiDiPaket = (key: string) =>
-    key === "paketRo" ? p.roId : p.formValues[key]?.value;
+    key === "paketRo" ? p.roId
+    : key === "paketKategori" ? kategori?.kode
+    : p.formValues[key]?.value;
 
   const status = statusSaldo(saldo, [
     ...paketLain,
@@ -348,7 +397,66 @@ export function PaketDialog({
       alokasi: cur.alokasi.map((a) => ({ ...a, komponenId: undefined })),
     }));
 
+  // Tagging: centang dari isian proyek.
+  const dicentang = (key: string) => {
+    const v = p.formValues[key]?.value;
+    return Array.isArray(v) ? (v as string[]) : [];
+  };
+  const ASAL_TAGGING: Record<string, string> = {
+    paketTagMasalah: "Pokok permasalahan proyek",
+    paketTagDokumen: "Dokumen di Kesiapan Teknis proyek",
+    paketTagDasar: "Dasar Pelaksanaan proyek",
+    paketTagTematik: "Tematik (tagging) proyek",
+  };
+  const renderTagging = (item: FormItemNode) => {
+    const pilihan = tagging[item.key] ?? [];
+    const isi = dicentang(item.key);
+    return (
+      <fieldset className="min-w-0 space-y-1.5">
+        <legend className="mb-1.5">
+          <PaketLabel item={item} />
+        </legend>
+        {!pilihan.length ? (
+          <p className="rounded-md border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
+            {ASAL_TAGGING[item.key]} belum diisi.
+            {proyekTersimpan ? " Isi dan simpan proyek dulu." : " Isi dulu di form proyek."}
+          </p>
+        ) : (
+          <div className="divide-y rounded-md border">
+            {pilihan.map((o) => (
+              <label key={o.kode} className="flex cursor-pointer items-start gap-2.5 px-3 py-2 text-xs hover:bg-muted/40">
+                <input
+                  type="checkbox"
+                  className="mt-px h-4 w-4 shrink-0 accent-primary"
+                  checked={isi.includes(o.kode)}
+                  onChange={(e) =>
+                    setP((cur) => ({
+                      ...cur,
+                      formValues: {
+                        ...cur.formValues,
+                        [item.key]: {
+                          value: e.target.checked ? [...isi, o.kode] : isi.filter((x) => x !== o.kode),
+                        },
+                      },
+                    }))
+                  }
+                />
+                <span className="min-w-0">
+                  {o.asal && item.key !== "paketTagMasalah" && (
+                    <span className="text-muted-foreground">{o.asal} · </span>
+                  )}
+                  {o.label}
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+      </fieldset>
+    );
+  };
+
   const R: Record<string, (item: FormItemNode) => React.ReactNode> = {
+    ...Object.fromEntries(KEY_TAGGING.map((k) => [k, renderTagging])),
     paketSatker: (item) => (
       <>
         <PaketLabel item={item} htmlFor="paket-satker" />
@@ -384,6 +492,38 @@ export function PaketDialog({
           value={p.name}
           onChange={(e) => set({ name: e.target.value })}
         />
+      </>
+    ),
+    paketKategori: (item) => (
+      <>
+        <PaketLabel item={item} htmlFor="paket-kategori" />
+        <Select value={p.kategoriId || ""} onValueChange={gantiKategori}>
+          <SelectTrigger
+            id="paket-kategori"
+            className="h-9 w-full min-w-0 text-xs *:data-[slot=select-value]:truncate"
+          >
+            <SelectValue placeholder="Pilih kategori" />
+          </SelectTrigger>
+          <SelectContent>
+            {kategoriList.map((k) => (
+              <SelectItem key={k.id} value={k.id}>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate">{k.name}</span>
+                  <JenisKategori jenis={k.jenis} />
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p className="text-[11px] text-muted-foreground">
+          {!kategoriList.length
+            ? "Kegiatan ini belum punya kategori di Master Data › Kategori Paket."
+            : !kategori
+              ? "Menentukan apakah paket ini dihitung di Valuasi."
+              : kategori.jenis === "UTAMA"
+                ? "Utama: anggaran dan volume paket ini dihitung di Valuasi."
+                : "Pendukung: paket ini tidak dihitung di Valuasi."}
+        </p>
       </>
     ),
     paketRo: (item) => (
@@ -780,8 +920,18 @@ export function PaketDialog({
   const simpan = async () => {
     for (const s of sections)
       for (const i of s.items)
-        if (isRequiredPaketItem(i) && i.fieldType !== "UPLOAD" && !terisi(p, i.key))
+        if (
+          isRequiredPaketItem(i) &&
+          i.fieldType !== "UPLOAD" &&
+          !terisi(p, i.key) &&
+          // Kegiatan tanpa daftar kategori tetap bisa menyimpan paket.
+          !(i.key === "paketKategori" && !kategoriList.length) &&
+          // Proyek belum mengisi sumber tagging: tidak ada yang bisa dicentang.
+          !(KEY_TAGGING.includes(i.key) && !tagging[i.key]?.length)
+        )
           return toast.error(`Lengkapi "${i.label}"`);
+    const kurang = indikatorCocok.find((i) => i.required && isiIndikator(i.key) == null);
+    if (kurang) return toast.error(`Lengkapi "${kurang.label}"`);
     // Tiap tahun wajib 1 komponen (penentu utama/pendukung di Valuasi).
     const tanpaKomponen = rentang.find((t) => {
       const a = p.alokasi.find((x) => x.tahun === t);
@@ -794,9 +944,16 @@ export function PaketDialog({
     if (lebihSaldo) return toast.error("Volume paket melebihi saldo proyek");
     setSaving(true);
     try {
-      await onSave({ ...p, alokasi: alokasiDalamRentang(p) });
+      await onSave({
+        ...p,
+        alokasi: alokasiDalamRentang(p),
+        // Pemetaan kategori bisa diubah admin: isian yang tidak cocok lagi tidak dikirim.
+        formValues: kategoriList.length
+          ? tanpaIndikator(p.formValues, indikator.filter((i) => !indikatorCocok.includes(i)))
+          : p.formValues,
+      });
     } catch (err: any) {
-      toast.error(err?.response?.data?.message || err?.message || "Gagal menyimpan paket");
+      toast.error(err?.response?.data?.message || err?.message || "Gagal menyimpan paket", { duration: 8000 });
     } finally {
       setSaving(false);
     }
@@ -836,6 +993,19 @@ export function PaketDialog({
                   </button>
                 );
               })}
+              {indikatorCocok.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => kartuRef.current.indikator?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs",
+                    indikatorTerisi === indikatorCocok.length ? "border-ok/30 bg-ok/10 text-ok" : "bg-background",
+                  )}
+                >
+                  {indikatorTerisi === indikatorCocok.length && <Check size={11} />}
+                  Aset dan kinerja
+                </button>
+              )}
             </div>
           )}
         </SheetHeader>
@@ -902,6 +1072,55 @@ export function PaketDialog({
               </div>
             );
           })}
+          {indikatorCocok.length > 0 && (
+            <div
+              ref={(el) => {
+                kartuRef.current.indikator = el;
+              }}
+              className="scroll-mt-4 rounded-xl border bg-card"
+            >
+              <div className="flex items-center gap-2.5 border-b px-4 py-3">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10">
+                  <ChartNoAxesColumnIncreasing size={15} className="text-primary" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold">Aset dan kinerja</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Tambahan dari paket ini, sesuai kategori {kategori?.name}
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  {indikatorTerisi} dari {indikatorCocok.length} terisi
+                </span>
+              </div>
+              <div className="divide-y">
+                {indikatorCocok.map((i) => (
+                  <div
+                    key={i.id}
+                    className="grid grid-cols-1 items-center gap-x-4 gap-y-1.5 px-4 py-2.5 text-xs sm:grid-cols-[minmax(0,1fr)_11rem]"
+                  >
+                    <label htmlFor={`indikator-${i.key}`}>
+                      {i.label}
+                      {i.required && <span className="text-destructive"> *</span>}
+                      {i.indikator?.gabung === "PROYEK" && (
+                        <span className="block text-[11px] text-muted-foreground">
+                          Acuan saja, angka akhirnya diisi di proyek
+                        </span>
+                      )}
+                    </label>
+                    <InputSatuan
+                      id={`indikator-${i.key}`}
+                      satuan={i.indikator?.satuan}
+                      value={isiIndikator(i.key)}
+                      onChange={(v) =>
+                        setP((cur) => ({ ...cur, formValues: { ...cur.formValues, [i.key]: { value: v } } }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {!sections.length && (
             <p className="rounded-xl border-2 border-dashed p-8 text-center text-sm text-muted-foreground">
               Belum ada bagian &quot;per paket&quot; di tab Pemaketan (Master Data &gt; Form Proyek).

@@ -63,8 +63,8 @@ export const TAB_DEFAULT_DESCRIPTIONS: Record<TabKey, string> = {
   kesiapan: "Kesiapan dokumen teknis proyek",
   tematik: "RPJMN, RENSTRA, RENJA, PKPN, dan tagging lainnya",
   pemaketan: "Paket pekerjaan proyek ini",
-  valuasi: "Kategori proyek menentukan kriteria valuasi & kinerja yang berlaku",
-  kinerja: "Centang kriteria kinerja yang terpenuhi proyek ini",
+  valuasi: "Rasio anggaran, output, dan outcome per kategori paket. Dihitung otomatis dari Pemaketan",
+  kinerja: "Kondisi eksisting, pengembangan dari paket, dan totalnya",
   dokumen: "Dokumen pendukung dan catatan pembina/SSPSDA",
   evaluasi: "Skor dihitung otomatis dari isian tab yang dinilai",
 };

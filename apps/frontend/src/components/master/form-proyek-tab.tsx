@@ -1,5 +1,6 @@
 "use client";
 
+import type { KonfigIndikator } from "@/lib/indikator";
 import { useEffect, useState } from "react";
 import { arrayMove } from "@dnd-kit/sortable";
 import {
@@ -74,6 +75,7 @@ import {
   fmtSkor,
   maksTab,
   OPERATOR_RASIO,
+  kunciStandar,
   SATUAN_RP,
   SIMBOL_OPERATOR,
   SUMBER_RASIO,
@@ -123,6 +125,7 @@ const FIELD_TYPE_LABEL: Record<string, string> = {
   FIELDBOX: "Teks Panjang",
   UPLOAD: "Upload File",
   RASIO: "Rasio",
+  INDIKATOR: "Indikator",
 };
 const FIELD_TYPE_OPTIONS = Object.keys(FIELD_TYPE_LABEL) as Array<
   keyof typeof FIELD_TYPE_LABEL
@@ -328,9 +331,12 @@ export function FormProyekTab({
         optionParentKey: pilihan ? indukTunggal(newItemSource) : null,
         ...(newItemType === "RASIO"
           ? {
-              rasio: { pembilang: "A", penyebut: "B", operator: "<", satuan: "juta" },
+              rasio: { pembilang: "A", penyebut: "B", operator: "<", satuan: "miliar" },
               thresholdValue: 0,
             }
+          : {}),
+        ...(newItemType === "INDIKATOR"
+          ? { width: "FULL", indikator: { satuan: "Unit", kategori: [], gabung: "JUMLAH" } }
           : {}),
         required: newItemRequired,
         // Kolom tambahan: muncul hanya saat pilihan induknya dipilih.
@@ -677,7 +683,12 @@ export function FormProyekTab({
     if (tab.bobot == null) return null;
     const batas = tab.bobot * 100;
     const draft = draftBobot && !draftBobot.bad ? draftBobot : undefined;
-    const pakai = bobotTerpakai(tab, draft);
+    // Indikator memakai seluruh sisa bobot tab (dibagi rata per kelompok).
+    const adaIndikator = tab.sections.some(
+      (s) => s.isActive !== false && s.items.some((i) => i.isActive !== false && i.fieldType === "INDIKATOR"),
+    );
+    const terpakai = bobotTerpakai(tab, draft);
+    const pakai = adaIndikator ? Math.max(terpakai, batas) : terpakai;
     const lebih = pakai > batas + 0.005;
     const salahKetik = !!draftBobot?.bad;
     const merah = lebih || salahKetik;
@@ -719,7 +730,9 @@ export function FormProyekTab({
             ? "Bobot harus angka 0 atau lebih"
             : lebih
               ? `${draft && lewatBatas(tab, draft) ? `${draft.label} melebihi` : "Melebihi"} ${fmtSkor(pakai - batas)} bobot`
-              : `Sisa ${fmtSkor(batas - pakai)} bobot`}
+              : adaIndikator
+                ? `Dibagi rata per bagian indikator yang punya pengembangan${terpakai > 0 ? ` (${fmtSkor(batas - terpakai)})` : ""}`
+                : `Sisa ${fmtSkor(batas - pakai)} bobot`}
         </p>
         {total && (
           <div className="space-y-0.5 border-t pt-1.5">
@@ -1109,29 +1122,31 @@ export function FormProyekTab({
               </div>
             );
           })()}
+        {/* Indikator punya pilihan kategorinya sendiri di tiap field. */}
         {(tab.key === "valuasi" || tab.key === "kinerja") &&
+          !section.items.some((i) => i.fieldType === "INDIKATOR") &&
           (() => {
-            // Bagian Valuasi/Kinerja bisa khusus kategori proyek tertentu.
-            // Pilihan kategori = pilihan field Kategori Proyek (diatur admin).
+            // Bagian Valuasi/Kinerja bisa khusus kategori paket tertentu.
+            // Tampil kalau minimal satu paket memakai kategori yang dicentang.
             const kategori = templateTabs
               .flatMap((t) => t.sections.flatMap((sec) => sec.items))
-              .find((i) => i.key === "kategoriProyek");
+              .find((i) => i.key === "paketKategori");
             const dipilih =
-              section.conditionItemId === "kategoriProyek"
+              section.conditionItemId === "paketKategori"
                 ? nilaiKondisi(section.conditionValue)
                 : [];
             return (
               <div className="space-y-2 border-t pt-4">
                 <div className="space-y-0.5">
-                  <p className="text-sm font-bold">Berlaku untuk kategori proyek</p>
+                  <p className="text-sm font-bold">Berlaku untuk kategori paket</p>
                   <p className="text-[11px] text-muted-foreground">
-                    Tidak dicentang = bagian selalu muncul. Daftar kategori diatur di
-                    field Kategori Proyek (tab Pemaketan).
+                    Muncul kalau ada paket berkategori ini. Tidak dicentang = selalu muncul.
+                    Daftar kategori diatur di Master Data › Kategori Paket.
                   </p>
                 </div>
                 {!kategori ? (
                   <p className="text-[11px] text-warn-ink">
-                    Belum ada field Kategori Proyek di tab Pemaketan.
+                    Belum ada field Kategori Paket di tab Pemaketan.
                   </p>
                 ) : (
                   pilihanItem(kategori).map((o) => (
@@ -1145,7 +1160,7 @@ export function FormProyekTab({
                             ? [...dipilih, o.value]
                             : dipilih.filter((x) => x !== o.value);
                           patchSection(section.id, {
-                            conditionItemId: next.length ? "kategoriProyek" : null,
+                            conditionItemId: next.length ? "paketKategori" : null,
                             conditionValue: next.length ? JSON.stringify(next) : null,
                           });
                         }}
@@ -1307,7 +1322,7 @@ export function FormProyekTab({
             <Label className="text-xs">Tipe</Label>
             <Select
               value={item.fieldType}
-              disabled={isBaku || item.fieldType === "RASIO"}
+              disabled={isBaku || item.fieldType === "RASIO" || item.fieldType === "INDIKATOR"}
               onValueChange={(v) =>
                 patchItem(item.id, {
                   fieldType: v,
@@ -1322,7 +1337,8 @@ export function FormProyekTab({
                 {FIELD_TYPE_OPTIONS.filter(
                   (ft) =>
                     (tab.key !== "pemaketan" || ft !== "UPLOAD") &&
-                    (ft !== "RASIO" || item.fieldType === "RASIO"),
+                    (ft !== "RASIO" || item.fieldType === "RASIO") &&
+                    (ft !== "INDIKATOR" || item.fieldType === "INDIKATOR"),
                 ).map((ft) => (
                   <SelectItem key={ft} value={ft}>
                     {FIELD_TYPE_LABEL[ft]}
@@ -1446,6 +1462,7 @@ export function FormProyekTab({
           !induk &&
           (!punyaPilihan || centangTunggal) &&
           !wajibTetap &&
+          item.fieldType !== "INDIKATOR" &&
           item.thresholdValue == null && (
             <div className="flex items-center justify-between gap-3">
               <Label className="text-sm font-normal">{labelSkor(item)}</Label>
@@ -1483,10 +1500,103 @@ export function FormProyekTab({
           </div>
         )}
 
+        {item.fieldType === "INDIKATOR" && (() => {
+          const cfg = item.indikator ?? {};
+          const ubah = (patch: KonfigIndikator) =>
+            patchItem(item.id, { indikator: { ...cfg, ...patch } });
+          const dipilih = cfg.kategori ?? [];
+          const kategori = templateTabs
+            .flatMap((t) => t.sections.flatMap((sec) => sec.items))
+            .find((i) => i.key === "paketKategori");
+          return (
+            <div className="space-y-4 border-t pt-4">
+              <p className="text-sm font-bold">Aturan indikator</p>
+              <div className="space-y-1.5">
+                <Label htmlFor="panel-satuan" className="text-xs">Satuan</Label>
+                <Input
+                  id="panel-satuan"
+                  key={`${k}-satuan`}
+                  className="h-9 text-sm"
+                  defaultValue={cfg.satuan ?? ""}
+                  onBlur={(e) => {
+                    const v = e.target.value.trim();
+                    if (v && v !== cfg.satuan) ubah({ satuan: v });
+                  }}
+                />
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="mb-1 text-xs font-medium">Diisi paket berkategori</legend>
+                <p className="text-[11px] text-muted-foreground">
+                  Tidak ada yang dicentang = tidak muncul di paket, diisi di proyek saja.
+                </p>
+                {(kategori ? pilihanItem(kategori) : []).map((o) => (
+                  <label key={o.value} className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-primary"
+                      checked={dipilih.includes(o.value)}
+                      onChange={(e) =>
+                        ubah({
+                          kategori: e.target.checked
+                            ? [...dipilih, o.value]
+                            : dipilih.filter((x) => x !== o.value),
+                        })
+                      }
+                    />
+                    {o.label}
+                  </label>
+                ))}
+              </fieldset>
+              {dipilih.length > 0 && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Cara menggabungkan paket</Label>
+                  <Select
+                    value={cfg.gabung ?? "JUMLAH"}
+                    onValueChange={(v) => ubah({ gabung: v as KonfigIndikator["gabung"] })}
+                  >
+                    <SelectTrigger aria-label="Cara menggabungkan paket" className="h-9 text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="JUMLAH">Dijumlah dari semua paket</SelectItem>
+                      <SelectItem value="PROYEK">Proyek mengisi angka akhir</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-muted-foreground">
+                    Persen dan indeks sebaiknya tidak dijumlah: angka paket jadi acuan.
+                  </p>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-3">
+                <Label className="text-sm font-normal">Punya kolom Eksisting</Label>
+                <Switch
+                  label="Punya kolom Eksisting"
+                  checked={!cfg.tanpaEksisting}
+                  onChange={(v) => ubah({ tanpaEksisting: !v })}
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <Label className="flex-col items-start gap-0.5 text-sm font-normal">
+                  Pengembangan mengurangi
+                  <span className="block text-[11px] text-muted-foreground">
+                    Total = eksisting dikurangi pengembangan
+                  </span>
+                </Label>
+                <Switch
+                  label="Pengembangan mengurangi eksisting"
+                  checked={!!cfg.turun}
+                  onChange={(v) => ubah({ turun: v })}
+                />
+              </div>
+            </div>
+          );
+        })()}
+
         {item.thresholdValue != null && (() => {
           // Rasio: rumus dari dropdown (huruf diatur sistem), simbol syarat
           // dropdown, standar + satuan, bobot %. Lihat lib/form-score.ts.
           const cfg = item.rasio ?? {};
+          const kunci = kunciStandar(cfg);
           const ubah = (patch: Record<string, string>) =>
             patchItem(item.id, { rasio: { ...cfg, ...patch } });
           const pakaiRupiah = cfg.pembilang === "A" || cfg.penyebut === "A";
@@ -1508,7 +1618,7 @@ export function FormProyekTab({
             <div className="space-y-3 border-t pt-4">
               <p className="text-sm font-bold">Rumus rasio</p>
               <p className="text-[11px] text-muted-foreground">
-                Dihitung otomatis dari total semua paket proyek. User tidak mengisi apa pun.
+                Dihitung otomatis untuk tiap kategori paket Utama, lalu dirata-rata. User tidak mengisi apa pun.
               </p>
               <div className="flex items-center gap-2">
                 {pilihSumber(cfg.pembilang, "pembilang")}
@@ -1533,6 +1643,9 @@ export function FormProyekTab({
                       ))}
                     </SelectContent>
                   </Select>
+                  {kunci ? (
+                    <span className="shrink-0 text-xs font-semibold">standar {kunci.toUpperCase()}</span>
+                  ) : (
                   <Input
                     key={`${k}-threshold`}
                     type="text"
@@ -1547,6 +1660,7 @@ export function FormProyekTab({
                       if (v !== item.thresholdValue) patchItem(item.id, { thresholdValue: v });
                     }}
                   />
+                  )}
                   {pakaiRupiah && (
                     <Select value={cfg.satuan ?? "juta"} onValueChange={(v) => ubah({ satuan: v })}>
                       <SelectTrigger className="h-8 min-w-0 flex-1 bg-white text-xs">
@@ -1566,6 +1680,19 @@ export function FormProyekTab({
                   <p className="text-[11px] text-muted-foreground">
                     Satuan standar untuk angka anggaran (A).
                   </p>
+                )}
+                {kunci && (
+                  <div className="flex items-center justify-between gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-[11px] text-muted-foreground">
+                    <span>Angka standar {kunci.toUpperCase()} diisi di tiap kategori paket.</span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 shrink-0 text-[11px] text-foreground"
+                      onClick={() => setMasterDialog("kategoriProyek")}
+                    >
+                      Kelola data
+                    </Button>
+                  </div>
                 )}
               </div>
               <div className="flex items-center justify-between gap-3">
@@ -2247,7 +2374,9 @@ export function FormProyekTab({
                     // Rasio dihitung dari total paket (Pemaketan) — hanya di
                     // tab Valuasi, bukan kolom tambahan.
                     (ft !== "RASIO" ||
-                      (fieldDialog?.tabKey === "valuasi" && !fieldDialog?.parent)),
+                      (fieldDialog?.tabKey === "valuasi" && !fieldDialog?.parent)) &&
+                    (ft !== "INDIKATOR" ||
+                      (fieldDialog?.tabKey === "kinerja" && !fieldDialog?.parent)),
                 ).map((ft) => (
                   <button
                     key={ft}

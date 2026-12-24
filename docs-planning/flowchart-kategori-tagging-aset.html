@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Flowchart: kategori paket, tagging paket, aset dan kinerja</title>
+<style>
+body{font-family:'Segoe UI',system-ui,sans-serif;margin:0 36px;color:#231f1c;background:#fff}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0 0 8px}
+.mut{color:#6b655f;font-size:13px}
+.box{border:1px solid #e3ddd8;border-radius:10px;padding:10px 16px;margin:10px 0;font-size:13.5px;break-inside:avoid}
+.q{background:#fff4ec;border-color:#f0c9ad}
+table{border-collapse:collapse;font-size:13px;width:100%;margin:8px 0}td,th{border:1px solid #e3ddd8;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f6f3f0}
+.baru{break-before:page}
+.mermaid{text-align:center;margin:8px 0;break-inside:avoid}.mermaid svg{max-height:720px;width:auto}section:nth-of-type(3) .mermaid svg{max-height:600px}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+</head>
+<body>
+<section>
+<h1>Kategori Paket, Tagging Paket, Aset dan Kinerja</h1>
+<div class="mut">Usulan · 23 Des 2026 · sumber: sheet PROYEK 7691–7694 dan Kategori Paket</div>
+<div class="box"><b>Yang sudah disetujui:</b> kategori diisi per paket, rasio dihitung per kategori, periode dan lokasi proyek tetap ada.</div>
+<h2>1. Kategori Paket dan Valuasi</h2>
+<pre class="mermaid">
+flowchart TD
+  A(["Isi paket"]) --> B["Pilih Kategori Paket<br>(hanya kategori kegiatan proyek ini)"]
+  B --> C{"Status kategori<br>di master data?"}
+  C -- Pendukung --> D["Tidak dihitung<br>di Valuasi"]
+  C -- Utama --> E["Dikelompokkan<br>per kategori"]
+  E --> F["Per kategori:<br>A = total anggaran<br>B = volume RO, C = volume indikator RO<br>(B dan C: komponen utama saja)"]
+  F --> G{"Standar kategori<br>sudah diisi?"}
+  G -- Belum --> H["Tampil 'standar belum diisi'<br>belum ada skor"]
+  G -- Sudah --> I{"Rasio di bawah standar?<br>RARO = A/B, RAIRO = A/C,<br>RROIRO = C/B"}
+  I -- Ya --> J["Skor 2"]
+  I -- Tidak --> K["Skor 0"]
+  J --> L(["Nilai Valuasi, maksimal 10%"])
+  K --> L
+</pre>
+<div class="box"><b>Contoh (angka karangan).</b> Paket I dan II kategori Pembangunan Jaringan (Utama): anggaran 100 + 50 miliar, volume 6 + 4 km. RARO = 150 ÷ 10 = 15, di bawah standar 20, jadi skor 2. Paket III Dokumen Teknis (Pendukung) tidak ikut dihitung.</div>
+</section>
+
+<section class="baru">
+<h2>2. Tagging Paket</h2>
+<div class="box">Paket mencentang dari isian proyek, bukan dari semua master data: pokok permasalahan, dokumen teknis, dasar pelaksanaan, dan tematik.</div>
+<pre class="mermaid">
+flowchart TD
+  A(["Proyek mengisi tab Identitas, Dasar,<br>Kesiapan, Tematik"]) --> B["Yang diisi di proyek<br>menjadi pilihan di paket"]
+  B --> C["Paket mencentang<br>yang berkaitan"]
+  C --> D(["Paket tersimpan"])
+  D --> E{"Isian di proyek<br>mau dihapus?"}
+  E -- Tidak --> F(["Selesai"])
+  E -- Ya --> G{"Masih dicentang<br>di paket?"}
+  G -- Tidak --> H(["Boleh dihapus"])
+  G -- Ya --> I["Ditolak:<br>'Masih dipakai Paket I dan Paket III'"]
+  I --> J["Lepas centang di paket itu dulu"]
+  J --> H
+</pre>
+</section>
+
+<section class="baru">
+<h2>3. Aset dan Kinerja</h2>
+<div class="box">Angka pengembangan cukup diisi sekali, di paket. Tab Aset dan Kinerja di proyek menjumlahkannya sendiri.</div>
+<pre class="mermaid">
+flowchart TD
+  A(["Paket: kategori sudah dipilih"]) --> B["Tampil hanya indikator<br>yang cocok dengan kategori itu"]
+  B --> C["Isi volume tambahan<br>(satuan sudah terkunci)"]
+  C --> D{"Jenis indikator?"}
+  D -- "Panjang, jumlah, luas" --> E["Dijumlah dari semua paket"]
+  D -- "Persen atau indeks" --> F["Angka paket tampil sebagai acuan,<br>proyek mengisi satu angka akhir"]
+  E --> G["Tab Aset dan Kinerja:<br>kolom Pengembangan"]
+  F --> G
+  H["Proyek mengisi<br>kolom Eksisting"] --> I
+  G --> I(["Total = Eksisting + Pengembangan"])
+  J["Kategori paket diganti"] --> K["Konfirmasi: isian indikator yang<br>tidak cocok lagi akan dikosongkan"]
+  K --> B
+</pre>
+<table>
+<tr><th>Contoh indikator 7691</th><th>Muncul untuk kategori</th><th>Eksisting</th><th>Dari paket</th><th>Total</th></tr>
+<tr><td>Panjang Saluran Primer</td><td>K.1 Pembangunan Jaringan</td><td>20 km</td><td>6 + 4 km</td><td>30 km</td></tr>
+<tr><td>Jumlah Bendung Irigasi</td><td>K.5 Pembangunan Bendung</td><td>2 unit</td><td>1 unit</td><td>3 unit</td></tr>
+</table>
+<div class="mut">Angka di tabel hanya contoh.</div>
+</section>
+
+<section class="baru">
+<h2>Yang ikut berubah</h2>
+<table>
+<tr><th>Bagian</th><th>Perubahan</th></tr>
+<tr><td>Master Data</td><td>Kategori Paket: kode, nama, status Utama/Pendukung, tiga standar. Indikator: nama, satuan, cara gabung, kategori yang cocok.</td></tr>
+<tr><td>Dialog paket</td><td>Tambah pilihan kategori, centang tagging, dan isian indikator.</td></tr>
+<tr><td>Form proyek</td><td>Tab Kinerja diganti Aset dan Kinerja. Tab Valuasi menampilkan rasio per kategori.</td></tr>
+<tr><td>Perhitungan skor</td><td>A tidak lagi dari semua paket, hanya kategori Utama.</td></tr>
+<tr><td>Detail, export, import, pemeriksaan</td><td>Menampilkan dan membaca isian baru.</td></tr>
+<tr><td>Data lama</td><td>Paket lama ditandai "kategori belum diisi" dan dilengkapi saat diedit. Kategori lama per proyek tidak disalin otomatis, karena isi paketnya bisa berbeda.</td></tr>
+</table>
+<h2 style="margin-top:22px">Perlu keputusan</h2>
+<div class="box q"><b>1. Lebih dari satu kategori Utama dalam satu proyek.</b> Usulan: nilai tiap kategori dirata-rata. Contoh: kategori pertama dapat 10%, kategori kedua 5%, nilai Valuasi 7,5%.</div>
+<div class="box q"><b>2. Isian proyek dihapus padahal dipakai paket.</b> Usulan: ditolak dan disebutkan paketnya (alur 2).</div>
+<div class="box q"><b>3. Indikator persen atau indeks</b>, misalnya efisiensi irigasi dan indeks pertanaman. Usulan: tidak dijumlah, proyek mengisi satu angka akhir (alur 3). Dua paket yang masing-masing menaikkan 10% belum tentu menaikkan 20%.</div>
+<div class="box q"><b>4. Satuan standar.</b> Angka 20 dan 1 di Excel dalam miliar atau juta rupiah?</div>
+<div class="box q"><b>5. RROIRO.</b> Excel menulis lolos kalau di bawah standar. Perlu dipastikan ke pembuat Excel, karena C ÷ B yang besar berarti manfaat per output lebih besar.</div>
+<div class="box"><b>Belum termasuk di sini:</b> skor tab Kesiapan, Aset dan Kinerja, serta Tematik (total 50%). Aturannya belum ada di Excel.</div>
+</section>
+<script>mermaid.initialize({ startOnLoad: true, theme: 'neutral', flowchart: { curve: 'basis', htmlLabels: true } });</script>
+</body>
+</html>

@@ -35,6 +35,8 @@ export class PaketInputDto {
 
   @ApiPropertyOptional() @IsOptional() @IsString() satkerId?: string;
 
+  @ApiPropertyOptional({ description: 'id Kategori Paket' }) @IsOptional() @IsString() kategoriId?: string;
+
   @ApiPropertyOptional({ type: [String], description: 'id provinsi' })
   @IsOptional()
   @IsArray()

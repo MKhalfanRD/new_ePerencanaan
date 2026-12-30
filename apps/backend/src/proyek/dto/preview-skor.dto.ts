@@ -29,6 +29,13 @@ export class FormValueDto {
   value?: string | number | boolean | string[] | (number | null)[] | null;
 
   @ApiPropertyOptional() @IsOptional() @IsString() note?: string;
+
+  // Centang ber-pilihan: {"<nilai pilihan>": {nama, ket}} — lihat Rincian di
+  // common/form-value-rows.ts (dirapikan di sana sebelum disimpan).
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  rincian?: Record<string, { nama?: string; ket?: string }>;
 }
 
 /** Total paket 1 kategori: anggaran (A), volume RO (B) & IRO (C) komponen utama. */

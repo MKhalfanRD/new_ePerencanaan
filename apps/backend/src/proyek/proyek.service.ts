@@ -13,7 +13,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { CreateProyekDto } from './dto/create-proyek.dto';
 import {
+  FormValueRow,
   paketFormValueRows,
+  pilihanTambahan,
+  rapikanRincian,
   storedValue,
   toFormValueRows,
 } from '../common/form-value-rows';
@@ -35,6 +38,7 @@ import {
 } from './form-skor';
 import { LINTAS_KEGIATAN, roleEfektif } from '../auth/role';
 import { LABEL_STATUS, STATUS_TERKUNCI, cekBolehUbah, pemeriksa, wajibCatatan } from './alur-status';
+import { periodeOtomatis } from './periode';
 import { Perubahan, catatRiwayat, potretProyek } from './riwayat';
 import { PeriksaDto, PutuskanDto, QueryPemeriksaanDto } from './dto/pemeriksaan.dto';
 import {
@@ -50,6 +54,7 @@ import {
 import {
   cekTaggingDihapus,
   cekTaggingPaket,
+  denganTambahan,
   fieldTagging,
   isianTersimpan,
   nilaiProyek,
@@ -96,7 +101,7 @@ const izinSatker = (user: any, nilai?: boolean) =>
 const proyekInclude = Prisma.validator<Prisma.ProyekInclude>()({
   balai: true,
   periode: true,
-  kegiatan: { include: { program: true } },
+  kegiatan: { include: { program: true, formTemplate: { select: { tampilSkor: true } } } },
   createdBy: {
     select: {
       id: true,
@@ -295,20 +300,30 @@ export class ProyekService {
     // yang di-tag ke item ini, bukan dari formValues (yang tidak pernah
     // membawa file — lihat field-control.tsx/proyek-form-dialog.tsx).
     const uploadItemIds = allItems
-      .filter((i) => i.fieldType === 'UPLOAD')
+      .filter((i) => i.fieldType === 'UPLOAD' || i.lampiran)
       .map((i) => i.id);
     const uploadedKeys = new Set<string>();
+    // Pilihan centang berlampiran ("key|pilihan") yang keterangan atau
+    // dokumennya sudah ada — skornya baru dihitung setelah itu.
+    const berlampiran = new Set(
+      (formValues ?? []).flatMap((f) =>
+        Object.entries(rapikanRincian(f.rincian) ?? {}).flatMap(([id, r]) =>
+          r.ket ? [`${f.key}|${id}`] : [],
+        ),
+      ),
+    );
     if (proyekIdUntukUpload && uploadItemIds.length) {
       const dokumen = await tx.dokumenPendukung.findMany({
         where: {
           proyekId: proyekIdUntukUpload,
           formItemId: { in: uploadItemIds },
         },
-        select: { formItemId: true },
+        select: { formItemId: true, barisId: true },
       });
-      const uploadedItemIds = new Set(dokumen.map((d) => d.formItemId));
-      for (const i of allItems) {
-        if (uploadedItemIds.has(i.id)) uploadedKeys.add(i.key);
+      for (const d of dokumen) {
+        const item = allItems.find((i) => i.id === d.formItemId)!;
+        if (item.fieldType === 'UPLOAD') uploadedKeys.add(item.key);
+        else berlampiran.add(`${item.key}|${d.barisId}`);
       }
     }
 
@@ -366,7 +381,7 @@ export class ProyekService {
           conditionValue: i.conditionValue,
           options: i.options.map((o) => ({
             value: o.value,
-            score: o.score,
+            score: i.lampiran && !berlampiran.has(`${i.key}|${o.value}`) ? 0 : o.score,
             isActive: true,
           })),
         })),
@@ -455,7 +470,9 @@ export class ProyekService {
 
       await cekRoKegiatan(tx, kegiatanId, (dto.paket ?? []).map((p) => p.roId));
       await cekKategoriKegiatan(tx, kegiatanId, (dto.paket ?? []).map((p) => p.kategoriId));
-      const fields = dto.paket?.length ? await fieldTagging(tx, kegiatanId) : [];
+      const fields = dto.paket?.length
+        ? denganTambahan(await fieldTagging(tx, kegiatanId), dto.formValues)
+        : [];
       for (const p of dto.paket ?? [])
         await cekTaggingPaket(tx, fields, nilaiProyek(dto, dto.formValues), p);
       await cekIndikatorProyek(tx, kegiatanId, dto.formValues);
@@ -493,7 +510,7 @@ export class ProyekService {
         data: {
           balaiId: dto.balaiId,
           kegiatanId,
-          periodeId: dto.periodeId,
+          periodeId: await periodeOtomatis(tx, (dto.paket ?? []).map((p) => p.tahunMulai)),
           kodeProyek,
           projectName: dto.projectName,
           kewenangan: (dto.kewenangan ?? 'PUSAT') as any,
@@ -931,6 +948,7 @@ export class ProyekService {
           projectName: true,
           status: true,
           kegiatanId: true,
+          kegiatan: { select: { formTemplate: { select: { tampilSkor: true } } } },
           skorEvaluasi: true,
           balai: { select: { id: true, name: true } },
           paket: {
@@ -960,6 +978,7 @@ export class ProyekService {
         status: p.status,
         kegiatanId: p.kegiatanId,
         skorEvaluasi: p.skorEvaluasi == null ? null : Number(p.skorEvaluasi),
+        tampilSkor: !!p.kegiatan?.formTemplate?.tampilSkor,
         balai: p.balai,
         totalRencana: p.paket.flatMap((k) => k.alokasi).reduce((s, a) => s + Number(a.total), 0),
         diajukanPada: ajukan[0]?.createdAt ?? null,
@@ -1006,10 +1025,11 @@ export class ProyekService {
     if (proyek.paket.length) {
       // Kolom yang tidak dikirim (undefined) tetap nilai lama.
       const kiriman = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined));
+      const tersimpan = isianTersimpan(proyek.formValues);
       await cekTaggingDihapus(
         this.prisma,
-        await fieldTagging(this.prisma, kegiatanId),
-        nilaiProyek(proyek, isianTersimpan(proyek.formValues)),
+        denganTambahan(await fieldTagging(this.prisma, kegiatanId), tersimpan),
+        nilaiProyek(proyek, tersimpan),
         nilaiProyek({ ...proyek, ...kiriman }, dto.formValues),
         proyek.paket,
       );
@@ -1041,7 +1061,6 @@ export class ProyekService {
         },
         balaiId: balaiAkun(user, dto.balaiId),
         kegiatanId: proyek.kegiatanId ? undefined : kegiatanId,
-        periodeId: dto.periodeId,
         projectName: dto.projectName,
         kewenangan: dto.kewenangan as any,
         ...lokasiData(dto),
@@ -1080,10 +1099,46 @@ export class ProyekService {
       },
       include: proyekInclude,
     });
+    if (
+      dto.formValues &&
+      (await this.buangDokumenBaris(id, itemIds, proyek.formValues, formValueCreates as FormValueRow[]))
+    )
+      updated.dokumenPendukung = await this.prisma.dokumenPendukung.findMany({ where: { proyekId: id } });
 
     await this.invalidateCache(id);
     await catatRiwayat(this.prisma, { proyekId: id, userId: user.userId, aksi: 'Edit proyek', sebelum });
     return updated;
+  }
+
+  /** Pilihan tambahan (nama di rincian) yang dihapus pengisi: dokumennya ikut
+   * dihapus, termasuk file yang diunggah untuk baris yang tidak jadi disimpan
+   * (id baris baru selalu berawalan "x-"). `itemIds` = kolom yang tampil di
+   * form; milik kolom tersembunyi dibiarkan. Mengembalikan jumlah yang dibuang. */
+  private async buangDokumenBaris(
+    proyekId: string,
+    itemIds: string[] | undefined,
+    lama: { itemId: string; rincian: unknown }[],
+    baru: FormValueRow[],
+  ) {
+    const kunci = (baris: { itemId: string; rincian?: unknown }[]) =>
+      new Set(baris.flatMap((b) => pilihanTambahan(b.rincian).map((o) => `${b.itemId}|${o.value}`)));
+    const [dulu, kini] = [kunci(lama), kunci(baru)];
+    const dokumen = await this.prisma.dokumenPendukung.findMany({
+      where: { proyekId, barisId: { not: null }, formItemId: { in: itemIds ?? [] } },
+    });
+    const buang = dokumen.filter((d) => {
+      const k = `${d.formItemId}|${d.barisId}`;
+      return !kini.has(k) && (dulu.has(k) || d.barisId!.startsWith('x-'));
+    });
+    for (const d of buang) await this.buangDokumen(d);
+    return buang.length;
+  }
+
+  private async buangDokumen(d: { id: string; filePath: string }) {
+    await this.prisma.dokumenPendukung.delete({ where: { id: d.id } });
+    await unlink(join(process.cwd(), 'uploads', d.filePath)).catch(
+      () => undefined, // file fisik sudah hilang duluan — bukan error fatal
+    );
   }
 
   async remove(id: string, user: any) {
@@ -1108,6 +1163,8 @@ export class ProyekService {
     files: Express.Multer.File[],
     userId: string,
     formItemId?: string,
+    // Pilihan centang pemilik dokumen (FormItem.lampiran).
+    barisId?: string,
   ) {
     const proyek = await this.prisma.proyek.findUnique({
       where: { id: proyekId },
@@ -1127,6 +1184,7 @@ export class ProyekService {
           data: {
             proyekId,
             formItemId,
+            barisId: formItemId ? barisId : undefined,
             fileName: f.originalname,
             // Path relatif terhadap folder uploads/ — disajikan statis di
             // /uploads/... (lihat app.useStaticAssets di main.ts).
@@ -1201,6 +1259,7 @@ export class ProyekService {
     const formValues: FormValueDto[] = proyek.formValues.map((fv) => ({
       key: fv.item.key,
       value: storedValue(fv) as FormValueDto['value'],
+      rincian: fv.rincian as FormValueDto['rincian'],
     }));
 
     return this.hitungEvaluasi(
@@ -1223,10 +1282,7 @@ export class ProyekService {
     if (pemilik) cekBolehUbah(pemilik.status);
     const sebelum = await potretProyek(this.prisma, dokumen.proyekId);
 
-    await this.prisma.dokumenPendukung.delete({ where: { id: docId } });
-    await unlink(join(process.cwd(), 'uploads', dokumen.filePath)).catch(
-      () => undefined, // file fisik sudah hilang duluan — bukan error fatal
-    );
+    await this.buangDokumen(dokumen);
     await this.invalidateCache(dokumen.proyekId);
     await catatRiwayat(this.prisma, { proyekId: dokumen.proyekId, userId, aksi: 'Hapus dokumen', sebelum });
     return { message: 'Dokumen berhasil dihapus' };

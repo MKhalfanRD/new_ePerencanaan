@@ -25,7 +25,9 @@ function ringkasan(p: Proyek, pencetak: string): [string, string][] {
     ["Balai", p.balai.name],
     ["Periode", p.periode.label],
     ["Status", statusConfig[p.status as keyof typeof statusConfig]?.label ?? p.status],
-    ["Skor evaluasi", p.skorEvaluasi != null ? `${(Number(p.skorEvaluasi) * 100).toLocaleString("id-ID", { maximumFractionDigits: 2 })} / 100` : "–"],
+    ...(p.kegiatan?.formTemplate?.tampilSkor
+      ? [["Skor evaluasi", p.skorEvaluasi != null ? `${(Number(p.skorEvaluasi) * 100).toLocaleString("id-ID", { maximumFractionDigits: 2 })} / 100` : "–"] as [string, string]]
+      : []),
     ["Total rencana", rp(jumlah("RENCANA"))],
     ["Total realisasi", jumlah("REALISASI") ? rp(jumlah("REALISASI")) : "–"],
     ["Dibuat oleh", `${p.createdBy?.name ?? "–"} · ${tgl(p.createdAt)}`],

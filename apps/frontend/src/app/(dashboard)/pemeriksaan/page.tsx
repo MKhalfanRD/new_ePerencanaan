@@ -32,6 +32,8 @@ interface Baris {
   status: Proyek["status"];
   kegiatanId: string | null;
   skorEvaluasi: number | null;
+  /** Skor boleh dilihat (pengaturan form kegiatannya). */
+  tampilSkor: boolean;
   balai: { id: number; name: string };
   totalRencana: number;
   diajukanPada: string | null;
@@ -365,13 +367,15 @@ function PanelProyek({ d, tab, admin, onSelesai }: { d: Baris; tab: Tab; admin: 
           <p className="text-xs text-muted-foreground">Total rencana</p>
           <p className="text-lg font-bold tabular-nums">{formatRupiahShort(d.totalRencana)}</p>
         </div>
-        <div>
-          <p className="text-xs text-muted-foreground">Skor evaluasi</p>
-          <p className="text-lg font-bold tabular-nums">
-            {d.skorEvaluasi == null ? "—" : (d.skorEvaluasi * 100).toLocaleString("id-ID", { maximumFractionDigits: 2 })}
-            <span className="text-sm font-normal text-muted-foreground"> / 100</span>
-          </p>
-        </div>
+        {d.tampilSkor && (
+          <div>
+            <p className="text-xs text-muted-foreground">Skor evaluasi</p>
+            <p className="text-lg font-bold tabular-nums">
+              {d.skorEvaluasi == null ? "—" : (d.skorEvaluasi * 100).toLocaleString("id-ID", { maximumFractionDigits: 2 })}
+              <span className="text-sm font-normal text-muted-foreground"> / 100</span>
+            </p>
+          </div>
+        )}
       </div>
       {d.kegiatanId && saldo && (
         <div className="space-y-1.5">

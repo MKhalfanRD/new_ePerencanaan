@@ -182,6 +182,7 @@ export class ProyekController {
       properties: {
         files: { type: 'array', items: { type: 'string', format: 'binary' } },
         formItemId: { type: 'string', nullable: true },
+        barisId: { type: 'string', nullable: true },
       },
     },
   })
@@ -212,12 +213,14 @@ export class ProyekController {
     @UploadedFiles() files: Express.Multer.File[],
     @CurrentUser() user: any,
     @Body('formItemId') formItemId?: string,
+    @Body('barisId') barisId?: string,
   ) {
     return this.proyekService.tambahDokumen(
       id,
       files,
       user.userId,
       formItemId || undefined,
+      barisId?.slice(0, 255) || undefined,
     );
   }
 

@@ -28,6 +28,8 @@ export function skorField(
   item: ScoreItem,
   lookup: (key: string) => unknown,
   kolomTambahan: ScoreItem[],
+  // Pilihan berlampiran baru dinilai setelah keterangan/dokumennya ada.
+  terlampir: (pilihan: string) => boolean = () => true,
 ): { dapat: number; maks: number } {
   const opsi = item.options.filter((o) => o.isActive !== false);
   const multi = item.fieldType === "CHECKBOX";
@@ -43,7 +45,11 @@ export function skorField(
   const nilai = (Array.isArray(raw) ? raw : [raw]).map(String);
   let dapat = 0;
   for (const o of opsi) {
-    if (!nilai.includes(o.value) || !pilihanLengkap(o.value, lookup, kolomTambahan))
+    if (
+      !nilai.includes(o.value) ||
+      !terlampir(o.value) ||
+      !pilihanLengkap(o.value, lookup, kolomTambahan)
+    )
       continue;
     const s = o.score ?? 0;
     dapat = multi ? dapat + s : Math.max(dapat, s);

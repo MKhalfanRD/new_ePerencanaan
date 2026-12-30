@@ -745,6 +745,27 @@ export class MasterController {
   // ========== CRUD FORM PROYEK (kanvas Master Data) ==========
   @UseGuards(RolesGuard)
   @Roles('ADMINISTRATOR')
+  @Patch('form-template/:kegiatanId')
+  updateFormTemplate(@Param('kegiatanId') kegiatanId: string, @Body() dto: any) {
+    return this.masterService.updateFormTemplate(kegiatanId, dto);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('ADMINISTRATOR')
+  @Post('form-tab')
+  createFormTab(@Body() dto: any) {
+    return this.masterService.createFormTab(dto);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('ADMINISTRATOR')
+  @Delete('form-tab/:id')
+  deleteFormTab(@Param('id') id: string) {
+    return this.masterService.deleteFormTab(id);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('ADMINISTRATOR')
   @Patch('form-tab/:id')
   updateFormTab(@Param('id') id: string, @Body() dto: any) {
     return this.masterService.updateFormTab(id, dto);

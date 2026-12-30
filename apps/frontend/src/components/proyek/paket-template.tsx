@@ -3,8 +3,9 @@
 import React from "react";
 import type { FieldControlValue } from "@/components/master/field-control";
 import { Label } from "@/components/ui/label";
+import { petunjukDiBawah } from "@/lib/form-item-width";
 import type { KategoriPaket, PaketRingkas } from "@/lib/form-score";
-import type { Komponen, Paket, RO } from "@/types";
+import type { Komponen, Paket, RincianPilihan, RO } from "@/types";
 import type { FormItemNode, FormTabNode } from "./proyek-form-dialog";
 
 /**
@@ -235,7 +236,7 @@ export function isRequiredPaketItem(item: FormItemNode) {
 export function toFormValueList(map: FormValuesMap) {
   return Object.entries(map)
     .filter(([, v]) => v.value !== undefined && v.value !== "")
-    .map(([key, v]) => ({ key, value: v.value, note: v.note }));
+    .map(([key, v]) => ({ key, value: v.value, note: v.note, rincian: v.rincian }));
 }
 
 /** Baris *_form_value dari backend -> formValuesMap. */
@@ -246,6 +247,7 @@ export function fromFormValueRows(
         option?: { value: string } | null;
         valueText?: string | null;
         valueNumber?: number | null;
+        rincian?: RincianPilihan | null;
       }[]
     | undefined,
 ): FormValuesMap {
@@ -254,7 +256,7 @@ export function fromFormValueRows(
     // Checkbox multi-pilih & indikator proyek disimpan sebagai JSON array.
     if (["CHECKBOX", "INDIKATOR"].includes(fv.item.fieldType ?? "") && fv.valueText?.startsWith("[")) {
       try {
-        map[fv.item.key] = { value: JSON.parse(fv.valueText) };
+        map[fv.item.key] = { value: JSON.parse(fv.valueText), rincian: fv.rincian ?? undefined };
         continue;
       } catch {
         // bukan JSON — perlakukan seperti nilai biasa di bawah
@@ -300,7 +302,7 @@ const CONTOH: Record<string, string[]> = {
   paketAlokasi: ["Per tahun: komponen utama/pendukung", "Vol RO", "Vol IRO", "Sumber dana"],
   paketLokasi: ["Sama dengan lokasi proyek? Ya / Tidak (peta)"],
   paketTagMasalah: ["Centang dari Pokok Permasalahan yang diisi di proyek"],
-  paketTagDokumen: ["Centang dari dokumen di Kesiapan Teknis proyek"],
+  paketTagDokumen: ["Centang dari dokumen di tab Riwayat dan Kesiapan Pekerjaan"],
   paketTagDasar: ["Centang dari isian Dasar Pelaksanaan proyek"],
   paketTagTematik: ["Centang dari isian Tematik proyek (RPJMN, RENJA, PKPN, SIPRO, dll.)"],
   saldoVolumeRo: ["0", "Dipakai … · sisa …"],
@@ -308,12 +310,11 @@ const CONTOH: Record<string, string[]> = {
   satkerBolehUbahPaket: ["Saklar ya / tidak"],
   daftarPaket: ["Tabel paket: Satker · Nama paket · Tahun · Alokasi", "+ Tambah paket"],
 };
-const LEBAR = new Set(["paketKategori", "paketAlokasi", "paketIndikatorRo", "paketLokasi", "daftarPaket", "paketRo", "paketTagMasalah", "paketTagDokumen", "paketTagDasar", "paketTagTematik"]);
-
 export function PemaketanBakuPreview({ item }: { item: FormItemNode }) {
-  const isi = CONTOH[item.key] ?? [item.label];
+  const isi = [...(CONTOH[item.key] ?? [item.label])];
+  if (item.petunjuk && !petunjukDiBawah(item)) isi[0] = item.petunjuk;
   return (
-    <div className={LEBAR.has(item.key) ? "col-span-full space-y-1.5" : "space-y-1.5"}>
+    <div className="space-y-1.5">
       <PaketLabel item={item} />
       <div className="flex gap-2">
         {isi.map((t) => (

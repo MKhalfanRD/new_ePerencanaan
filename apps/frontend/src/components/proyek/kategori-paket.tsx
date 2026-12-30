@@ -50,11 +50,16 @@ export function ValuasiPerKategori({
   perKategori,
   paket,
   jumlahTanpaKategori,
+  tabPaket,
+  tampilSkor,
 }: {
   rasio: FieldRasio[];
   perKategori: RingkasKategori[];
   paket: { name: string; kategoriId?: string }[];
   jumlahTanpaKategori: number;
+  /** Nama tab tempat paket diisi. */
+  tabPaket: string;
+  tampilSkor: boolean;
 }) {
   const utama = perKategori.filter((k) => k.kategori.jenis === "UTAMA");
   const pendukung = perKategori.filter((k) => k.kategori.jenis !== "UTAMA");
@@ -69,13 +74,13 @@ export function ValuasiPerKategori({
       {jumlahTanpaKategori > 0 && (
         <p className="rounded-lg bg-warn/12 px-3 py-2.5 text-xs text-warn-ink">
           {jumlahTanpaKategori} paket belum punya kategori, jadi belum dihitung. Pilih kategorinya di
-          tab Pemaketan.
+          tab {tabPaket}.
         </p>
       )}
       {!utama.length && (
         <div className="rounded-xl border-2 border-dashed p-6 text-center text-xs text-muted-foreground">
-          Belum ada paket berkategori Utama. Rasio muncul setelah kategori paket dipilih di tab
-          Pemaketan.
+          Belum ada paket berkategori Utama. Rasio muncul setelah kategori paket dipilih di tab{" "}
+          {tabPaket}.
         </div>
       )}
       {utama.map((k) => {
@@ -91,7 +96,9 @@ export function ValuasiPerKategori({
                   <span className="font-mono">{k.kategori.kode}</span> · {nama(k.kategori.id)}
                 </p>
               </div>
-              <p className="shrink-0 text-sm font-semibold tabular-nums">{fmtSkor(nilai(k))}%</p>
+              {tampilSkor && (
+                <p className="shrink-0 text-sm font-semibold tabular-nums">{fmtSkor(nilai(k))}%</p>
+              )}
             </div>
             <dl className="grid grid-cols-1 gap-x-4 gap-y-1 border-b px-3 py-2.5 sm:grid-cols-3">
               {[
@@ -112,7 +119,7 @@ export function ValuasiPerKategori({
                     <th className="px-3 py-2 font-medium">Rasio</th>
                     <th className="px-3 py-2 font-medium">Hasil</th>
                     <th className="px-3 py-2 font-medium">Standar</th>
-                    <th className="px-3 py-2 text-right font-medium">Nilai</th>
+                    {tampilSkor && <th className="px-3 py-2 text-right font-medium">Nilai</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -138,9 +145,11 @@ export function ValuasiPerKategori({
                             </>
                           )}
                         </td>
-                        <td className="px-3 py-2 text-right tabular-nums">
-                          {standar == null || !info.teks ? "–" : `${fmtSkor(lolos ? (f.score ?? 0) : 0)}%`}
-                        </td>
+                        {tampilSkor && (
+                          <td className="px-3 py-2 text-right tabular-nums">
+                            {standar == null || !info.teks ? "–" : `${fmtSkor(lolos ? (f.score ?? 0) : 0)}%`}
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -150,7 +159,7 @@ export function ValuasiPerKategori({
           </section>
         );
       })}
-      {utama.length > 0 && (
+      {tampilSkor && utama.length > 0 && (
         <div className="flex items-baseline justify-between gap-3 rounded-lg bg-muted/50 px-3 py-2.5">
           <p className="text-xs">
             <b>Nilai Valuasi</b>

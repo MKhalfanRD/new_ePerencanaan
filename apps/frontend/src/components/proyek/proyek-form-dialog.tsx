@@ -9,7 +9,6 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
   Sheet,
@@ -24,13 +23,12 @@ import {
   Select,
   SelectContent,
   SelectItem,
-  SelectSearchBox,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
 import {
   FieldControl,
+  PetunjukBawah,
   type FieldControlValue,
 } from "@/components/master/field-control";
 import { rowsForItem, subLabel, useSourceData } from "@/lib/option-sources";
@@ -42,12 +40,11 @@ import {
   skorField,
   type KategoriPaket,
 } from "@/lib/form-score";
+import { pilihPeriode } from "@/lib/periode";
 import { ValuasiPerKategori } from "./kategori-paket";
 import {
-  PaketLabel,
   PAKET_ALWAYS_REQUIRED_KEYS,
-  PAKET_BAKU_KEYS,
-  PEMAKETAN_PROYEK_KEYS,
+  PEMAKETAN_INTI_KEYS,
   PemaketanBakuPreview,
   fromFormValueRows,
   paketDariServer,
@@ -62,18 +59,17 @@ import { nilaiProyekTersimpan, useTaggingProyek } from "@/lib/tagging-paket";
 import { indikatorTampil, itemIndikator, pengembanganDiProyek, type KonfigIndikator } from "@/lib/indikator";
 import { TabelIndikator } from "./tabel-indikator";
 import { AngkaInput, PaketDialog, statusSaldo, teksAngka } from "./paket-dialog";
-import { InfoSaldoKegiatan, RingkasSaldoProyek } from "@/components/anggaran/saldo-kegiatan";
+import { RingkasSaldoProyek } from "@/components/anggaran/saldo-kegiatan";
 import { formatRupiah } from "@/lib/format-rupiah";
 import { useAuthStore } from "@/store/auth";
 import { cn } from "@/lib/utils";
 import {
-  isItemWide,
-  TAB_GRID_CLASS,
-  KEGIATAN_GRID_CLASS,
-  TAB_ICONS,
-  TAB_DEFAULT_DESCRIPTIONS,
+  GRID_FORM,
+  ikonTab,
+  kelasLebar,
+  namaBiasa,
+  type LebarIsian,
 } from "@/lib/form-item-width";
-import type { TabKey } from "@/lib/form-item-width";
 import api from "@/lib/api";
 import { CascadingWilayah } from "@/components/map/cascading-wilayah";
 import { LokasiPeta } from "@/components/map/lokasi-peta";
@@ -98,7 +94,6 @@ interface KegiatanOpt {
   name: string;
   code: string;
   program: { id: string; name: string; code: string };
-  formTemplate?: { id: string } | null;
 }
 
 export interface FormItemOption {
@@ -116,7 +111,9 @@ export interface FormItemNode {
   thresholdValue?: number | null;
   conditionItemId?: string | null;
   conditionValue?: string | null;
-  width?: "HALF" | "FULL" | null;
+  width?: LebarIsian | null;
+  /** Teks di kotak yang masih kosong, atau di bawah isian yang bukan kotak. */
+  petunjuk?: string | null;
   isActive?: boolean;
   score?: number | null;
   required?: boolean;
@@ -126,6 +123,9 @@ export interface FormItemNode {
   rasio?: { pembilang?: string; penyebut?: string; operator?: string; satuan?: string } | null;
   // Field INDIKATOR (tab Aset dan Kinerja), lihat lib/indikator.ts.
   indikator?: KonfigIndikator | null;
+  // Centang ber-pilihan (lihat components/master/pilihan-centang.tsx).
+  tambahSendiri?: boolean;
+  lampiran?: boolean;
   subLabels?: Record<string, string> | null;
   options: FormItemOption[];
 }
@@ -151,17 +151,13 @@ export interface FormTabNode {
 }
 interface FormTemplateTree {
   tabs: FormTabNode[];
+  tampilSkor?: boolean;
+  gagal?: boolean;
 }
+/** Kunci dokumen per field, atau per pilihan centang di dalam field itu. */
+const kunciDok = (itemId: string, pilihan?: string | null) =>
+  pilihan ? `${itemId}|${pilihan}` : itemId;
 
-
-interface PkpnOpt {
-  id: string;
-  name: string;
-}
-interface TematikOpt {
-  id: string;
-  name: string;
-}
 interface SasaranProgramOpt {
   id: string;
   programId: string;
@@ -177,12 +173,11 @@ interface SasaranKegiatanOpt {
 
 const schema = z.object({
   // Tab 1: Identitas Proyek
-  balaiId: z.number({ error: "Balai wajib dipilih" }),
-  periodeId: z.number({ error: "Periode wajib dipilih" }),
-  projectName: z.string().min(1, "Nama proyek wajib diisi"),
+  balaiId: z.number(),
+  projectName: z.string().min(1),
   wilayahSungaiId: z.string().optional(),
 
-  // Tab Lokasi Proyek — format sama dgn lokasi alokasi
+  // Tab Visual dan Pelaporan: lokasi — format sama dgn lokasi alokasi
   tipeKoordinat: z.enum(["TITIK", "GARIS", "POLIGON"]),
   coordinates: z.array(z.array(z.number())),
   latitude: z.number().optional(),
@@ -201,7 +196,7 @@ const schema = z.object({
   sumberUsulanLainnya: z.string().optional(),
   justifikasiProyek: z.string().optional(),
 
-  // Tab 3: Kriteria Teknis
+  // Tab Riwayat Pekerjaan dan Kesiapan Pekerjaan
   tahunStudiLayak: z.number().optional(),
   statusStudiLayak: z.enum(["RENCANA", "SUDAH_ADA", "TIDAK_PERLU"]),
   tahunDed: z.number().optional(),
@@ -233,28 +228,24 @@ const schema = z.object({
   mpa: z.array(z.number()),
   taggingDinamis: z.array(z.string()),
 
-  // Tab 6: Dokumen & Catatan
+  // Tab Evaluasi Proyek: catatan
   catatanPembina: z.string().optional(),
   catatanSspsda: z.string().optional(),
 });
 
 type FormData = z.infer<typeof schema>;
 
-// Kontrak yang diimplementasikan kanvas Master Data (form-proyek-tab.tsx) —
-// dialog ini cuma manggil fungsi ini utk render header tab & body section,
-// semua state/mutation/DnD CRUD-nya tetap tinggal di form-proyek-tab.tsx.
-// Ini yang bikin kanvas admin & form user PERSIS sama tanpa 2 file JSX
-// terpisah yang gampang desync.
+// Kontrak kanvas Master Data (form-proyek-tab.tsx): dialog ini menampilkan
+// tiap isian persis seperti di form pengisi, kanvas yang menata kartunya dan
+// memegang semua perubahan.
 export interface ProyekFormAdminHandlers {
-  tabHeader: (tabKey: TabKey, tab: FormTabNode | undefined) => React.ReactNode;
+  tabHeader: (tab: FormTabNode) => React.ReactNode;
   sectionsBody: (
-    tabKey: TabKey,
-    tabId: string,
-    sections: FormTabNode["sections"],
+    tab: FormTabNode,
     renderItem: (item: FormItemNode) => React.ReactNode,
-    gridClass: string,
   ) => React.ReactNode;
-  note: (tabKey: TabKey) => React.ReactNode;
+  /** Di ujung kanan deretan tab. */
+  ujungTab: React.ReactNode;
 }
 
 interface Props {
@@ -283,89 +274,49 @@ interface Props {
   // Naik tiap isi tabel master diubah dari kanvas ("Kelola data …") —
   // daftar Balai/PKPN/dst di form ikut di-fetch ulang.
   masterRefreshToken?: number;
-  // Kanvas admin perlu tahu tab yang sedang dibuka (panel "Atur tab").
+  // Kanvas admin memegang sendiri tab yang dibuka (panel kanannya ikut tab itu).
+  tabKey?: string;
   onActiveTabChange?: (tabKey: string) => void;
   initialKegiatanId?: string;
 }
 
-const TABS = [
-  { value: "identitas", label: "Identitas Proyek" },
-  { value: "dasar", label: "Dasar Pelaksanaan" },
-  { value: "lokasi", label: "Lokasi Proyek" },
-  { value: "kriteria", label: "Kriteria Teknis" },
-  { value: "pemaketan", label: "Pemaketan" },
-  { value: "tagging", label: "Tagging" },
-  { value: "valuasi", label: "Valuasi Proyek" },
-  { value: "kinerja", label: "Aset dan Kinerja" },
-  { value: "dokumen", label: "Dokumen & Catatan" },
-  { value: "evaluasi", label: "Evaluasi Proyek" },
-] as const;
-
-// Field name (prefix sebelum titik untuk array, mis. "paket") -> tab yang
-// menampungnya — dipakai buat lompat ke tab yang error saat validasi gagal.
-const FIELD_TO_TAB: Record<string, (typeof TABS)[number]["value"]> = {
-  balaiId: "identitas",
-  periodeId: "identitas",
-  projectName: "identitas",
-  wilayahSungaiId: "identitas",
-  provinceId: "lokasi",
-  cityId: "lokasi",
-  latitude: "lokasi",
-  longitude: "lokasi",
-  sumberUsulanProyek: "dasar",
-  sumberUsulanLainnya: "dasar",
-  justifikasiProyek: "dasar",
-  tahunStudiLayak: "kriteria",
-  statusStudiLayak: "kriteria",
-  tahunDed: "kriteria",
-  statusDed: "kriteria",
-  tahunLarap: "kriteria",
-  statusLarap: "kriteria",
-  tahunDokumenLingkungan: "kriteria",
-  statusDokumenLingkungan: "kriteria",
-  kebutuhanTanah: "kriteria",
-  kewenangan: "kriteria",
-  paket: "pemaketan",
-  saldoVolumeRo: "pemaketan",
-  saldoVolumeIro: "pemaketan",
-  satkerBolehUbahPaket: "pemaketan",
-  kegiatanPrioritasId: "tagging",
-  pkpnId: "tagging",
-  indikatorSasaranProgramId: "tagging",
-  indikatorSasaranKegiatanId: "tagging",
-  tematikRenjaId: "tagging",
-  fkb: "tagging",
-  fkw: "tagging",
-  mpa: "tagging",
-  taggingDinamis: "tagging",
-  catatanPembina: "dokumen",
-  catatanSspsda: "dokumen",
-};
-
-// Field yang dirender lewat renderer khusus di atas (BUKAN FieldControl
-// generik) — renderer-nya TIDAK PERNAH baca item.options/item.score sama
-// sekali (lihat identitasRenderers dst di bawah), jadi kalau admin edit opsi
-// dropdown/skor field ini di kanvas Master Data, perubahannya diam-diam
-// tidak akan pernah muncul di form asli. Dipakai form-proyek-tab.tsx buat
-// menyembunyikan bagian edit yang percuma itu. (Pengecualian: "kategoriProyek"
-// TIDAK masuk sini walau juga renderer khusus — opsinya beneran dipakai,
-// lihat tab Valuasi.)
+// Isian bawaan aplikasi (kolom proyek & paket): tipe dan sumber pilihannya
+// tetap. Nama, petunjuk, lebar, urutan, dan tempatnya ikut Form Proyek.
 export const BAKU_ITEM_KEYS = new Set<string>([
-  ...Object.keys(FIELD_TO_TAB),
+  ...Object.keys(schema.shape),
+  "kegiatanId",
+  "skorEvaluasi",
   "dokumenPendukung",
-  ...PAKET_BAKU_KEYS,
-  ...PEMAKETAN_PROYEK_KEYS,
+  ...PEMAKETAN_INTI_KEYS,
 ]);
 
-// Subset BAKU_ITEM_KEYS yang kolomnya NOT NULL di tabel Proyek (lihat
-// schema.prisma) — wajib-nya dikunci di zod `schema`, TIDAK BISA dibikin
-// opsional dari kanvas admin walau field lain di BAKU_ITEM_KEYS bisa.
+// Bagian BAKU_ITEM_KEYS yang bentuknya sama dengan isian umum (FieldControl);
+// bedanya cuma nilainya disimpan di kolom proyek, bukan di formValues.
+const KOLOM_BIASA = new Set([
+  "projectName",
+  "wilayahSungaiId",
+  "sumberUsulanProyek",
+  "sumberUsulanLainnya",
+  "justifikasiProyek",
+  "pkpnId",
+  "tematikRenjaId",
+  "taggingDinamis",
+  "catatanPembina",
+  "catatanSspsda",
+]);
+
+// Bagian BAKU_ITEM_KEYS yang NOT NULL di database: selalu wajib, tidak bisa
+// dibuat opsional atau disembunyikan dari kanvas.
 export const ALWAYS_REQUIRED_BAKU_KEYS = new Set<string>([
+  "kegiatanId",
   "balaiId",
-  "periodeId",
   "projectName",
   ...PAKET_ALWAYS_REQUIRED_KEYS,
 ]);
+
+/** Isian yang cuma menampilkan hasil hitung: tidak ada yang diisi. */
+export const hanyaTampil = (item: { key: string; fieldType: string }) =>
+  item.key === "skorEvaluasi" || item.fieldType === "RASIO";
 
 function SectionHeader({
   icon: Icon,
@@ -375,7 +326,7 @@ function SectionHeader({
 }: {
   icon: any;
   title: string;
-  description?: string;
+  description?: string | null;
   // Isi di kanan, sebaris dengan judul (mis. "Total skor").
   aside?: React.ReactNode;
 }) {
@@ -385,7 +336,7 @@ function SectionHeader({
         <Icon size={16} className="text-primary" />
       </div>
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold">{title}</p>
+        <p className="text-base font-semibold">{title}</p>
         {description && (
           <p className="text-xs text-muted-foreground">{description}</p>
         )}
@@ -473,11 +424,12 @@ export function ProyekFormDialog({
   adminHandlers,
   adminRefreshToken,
   masterRefreshToken,
+  tabKey,
   onActiveTabChange,
   embedded = false,
   initialKegiatanId,
 }: Props) {
-  const [activeTab, setActiveTab] = useState<string>(TABS[0].value);
+  const [tabDipilih, setTabDipilih] = useState("");
   // Kolom wajib kosong yang sedang disorot (berkedip) setelah user menekan
   // "Selanjutnya"/"Buat Proyek" — key FormItem.
   const [sorot, setSorot] = useState<string | null>(null);
@@ -492,10 +444,8 @@ export function ProyekFormDialog({
       80,
     );
   };
-  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(
-    new Set([TABS[0].value]),
-  );
-  const [loadingMaster, setLoadingMaster] = useState(false);
+  const [visitedTabs, setVisitedTabs] = useState<Set<string>>(new Set());
+  const [loadingMaster, setLoadingMaster] = useState(true);
   const isEdit = !!editData;
   // Tingkat akun (lihat types User): Balai/Satker -> balai & kegiatan
   // otomatis terkunci; Satker -> satker paket terkunci.
@@ -505,18 +455,12 @@ export function ProyekFormDialog({
   const akunKegiatanId = akunBalaiId ? (user?.balaiKegiatanId ?? null) : null;
 
   const [balaiList, setBalaiList] = useState<Balai[]>([]);
-  const [balaiSearch, setBalaiSearch] = useState("");
   const [periodeList, setPeriodeList] = useState<Periode[]>([]);
   const [roList, setROList] = useState<RO[]>([]);
-  const [roSearch, setRoSearch] = useState("");
   const [komponenList, setKomponenList] = useState<Komponen[]>([]);
-  const [wilayahSungaiList, setWilayahSungaiList] = useState<
-    { id: string; name: string }[]
-  >([]);
-  const [wsSearch, setWsSearch] = useState("");
   const [kegiatanList, setKegiatanList] = useState<KegiatanOpt[]>([]);
   const [selectedKegiatanId, setSelectedKegiatanId] = useState("");
-  // Buat proyek: kegiatan + saldonya dilihat dulu, baru "Selanjutnya" ke tab form.
+  // Buat proyek: kegiatan dipilih dulu, baru "Selanjutnya" ke tab form.
   const [kegiatanSiap, setKegiatanSiap] = useState(false);
 
   const [formTemplate, setFormTemplate] = useState<FormTemplateTree | null>(
@@ -529,14 +473,6 @@ export function ProyekFormDialog({
   const [pnList, setPnList] = useState<PrioritasNasional[]>([]);
   const [selectedPnId, setSelectedPnId] = useState("");
   const [selectedPpId, setSelectedPpId] = useState("");
-  const [pkpnList, setPkpnList] = useState<PkpnOpt[]>([]);
-  const [tematikList, setTematikList] = useState<TematikOpt[]>([]);
-  const [sumberUsulanList, setSumberUsulanList] = useState<
-    { id: string; name: string }[]
-  >([]);
-  const [taggingDinamisMaster, setTaggingDinamisMaster] = useState<
-    { id: string; name: string }[]
-  >([]);
   const [sasaranProgramList, setSasaranProgramList] = useState<
     SasaranProgramOpt[]
   >([]);
@@ -545,8 +481,6 @@ export function ProyekFormDialog({
   >([]);
   const [selectedSpId, setSelectedSpId] = useState("");
   const [selectedSkId, setSelectedSkId] = useState("");
-  const [ispSearch, setIspSearch] = useState("");
-  const [iskSearch, setIskSearch] = useState("");
 
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [uploadingDokumen, setUploadingDokumen] = useState(false);
@@ -554,8 +488,8 @@ export function ProyekFormDialog({
     { id: string; fileName: string; filePath: string }[]
   >([]);
 
-  // Field UPLOAD di form dinamis (per FormItem) — pola sama seperti
-  // pendingFiles/dokumenList di atas, tapi per-item (key = FormItem.key):
+  // Dokumen field form dinamis — pola sama seperti pendingFiles/dokumenList
+  // di atas, tapi per field UPLOAD atau per pilihan centang (key = kunciDok):
   // belum ada proyekId (create) -> ditahan di pendingItemFiles, diupload
   // setelah proyek dibuat; sudah ada proyekId (edit) -> upload langsung.
   const [pendingItemFiles, setPendingItemFiles] = useState<
@@ -565,7 +499,7 @@ export function ProyekFormDialog({
     new Set(),
   );
   const [itemDokumen, setItemDokumen] = useState<
-    Record<string, { id: string; fileName: string }>
+    Record<string, { id: string; fileName: string; filePath: string }>
   >({});
 
   const [preview, setPreview] = useState<{
@@ -578,11 +512,10 @@ export function ProyekFormDialog({
   const {
     register,
     handleSubmit,
-    control,
     watch,
     setValue,
     reset,
-    formState: { errors, isSubmitting },
+    formState: { isSubmitting },
   } = useForm<FormData>({
     resolver: zodResolver(schema),
     defaultValues: {
@@ -613,31 +546,21 @@ export function ProyekFormDialog({
       api.get("/master/periodes"),
       api.get("/master/ro"),
       api.get("/master/komponen"),
-      api.get("/master/wilayah-sungai"),
       api.get("/master/kegiatan"),
       api.get("/master/prioritas-nasional"),
-      api.get("/master/pkpn"),
-      api.get("/master/tematik-renja"),
       api.get("/master/sasaran-program"),
       api.get("/master/sasaran-kegiatan"),
-      api.get("/master/sumber-usulan-proyek"),
-      api.get("/master/tagging-dinamis"),
     ])
       .then(
-        ([b, p, r, k, ws, keg, pn, pkpn, tematik, sp, sk, sumber, tagging]) => {
+        ([b, p, r, k, keg, pn, sp, sk]) => {
           setBalaiList(b.data);
           setPeriodeList(p.data);
           setROList(r.data);
           setKomponenList(k.data);
-          setWilayahSungaiList(ws.data);
           setKegiatanList(keg.data);
           setPnList(pn.data);
-          setPkpnList(pkpn.data);
-          setTematikList(tematik.data);
           setSasaranProgramList(sp.data);
           setSasaranKegiatanList(sk.data);
-          setSumberUsulanList(sumber.data);
-          setTaggingDinamisMaster(tagging.data);
         },
       )
       .finally(() => setLoadingMaster(false));
@@ -645,13 +568,12 @@ export function ProyekFormDialog({
 
   useEffect(() => {
     if (!open) return;
-    setActiveTab(TABS[0].value);
-    setVisitedTabs(new Set([TABS[0].value]));
+    setTabDipilih("");
+    setVisitedTabs(new Set());
     setPendingFiles([]);
     if (editData) {
       reset({
         balaiId: editData.balai.id,
-        periodeId: editData.periode.id,
         projectName: editData.projectName,
         wilayahSungaiId: editData.wilayahSungaiId || "",
         tipeKoordinat: editData.tipeKoordinat ?? "TITIK",
@@ -719,7 +641,7 @@ export function ProyekFormDialog({
         Object.fromEntries(
           semuaDokumen
             .filter((d) => d.formItemId)
-            .map((d) => [d.formItemId as string, d]),
+            .map((d) => [kunciDok(d.formItemId!, d.barisId), d]),
         ),
       );
     } else {
@@ -759,22 +681,24 @@ export function ProyekFormDialog({
     }
   }, [previewMode, adminMode, open, initialKegiatanId]);
 
-  // Template Form Proyek aktif kegiatan terpilih — dipakai render tab
-  // Valuasi (rasio per kategori) & Kinerja (checkbox per kategori),
-  // dan (mode admin) seluruh section/item generik tiap tab. Mode admin
-  // fetch tanpa activeOnly supaya section/item nonaktif tetap kelihatan
-  // (admin butuh toggle balik), mode lain cuma yang aktif (persis form asli).
+  // Form kegiatan terpilih (Master Data › Form Proyek): semua tab, bagian, dan
+  // isian digambar dari sini. Pengisi menerima yang aktif saja, kanvas admin
+  // semuanya supaya yang tersembunyi bisa ditampilkan lagi.
   useEffect(() => {
     if (!open || !selectedKegiatanId) {
       setFormTemplate(null);
       return;
     }
+    let batal = false;
     api
       .get(
         `/master/form-template/${selectedKegiatanId}${adminMode ? "" : "?activeOnly=true"}`,
       )
-      .then((res) => setFormTemplate(res.data))
-      .catch(() => setFormTemplate(null));
+      .then((res) => !batal && setFormTemplate(res.data))
+      .catch(() => !batal && setFormTemplate({ tabs: [], gagal: true }));
+    return () => {
+      batal = true;
+    };
   }, [open, selectedKegiatanId, adminMode, adminRefreshToken]);
 
   // Isi ulang formValuesMap dari data proyek yang diedit (ProyekFormValue).
@@ -797,14 +721,16 @@ export function ProyekFormDialog({
       [key]: { ...prev[key], ...patch },
     }));
 
-  // Baris master utk field custom ber-sumber master (field bawaan punya
-  // daftar sendiri di renderer-nya).
+  // Baris master isian yang pilihannya dari tabel master (isian bawaan
+  // berbentuk khusus punya daftar sendiri di renderer-nya).
   const sourceData = useSourceData(
     (formTemplate?.tabs ?? []).flatMap((t) =>
       t.sections.flatMap((s) =>
         s.items
-          // Kategori paket: field bawaan yang tetap butuh daftar masternya.
-          .filter((i) => i.key === "paketKategori" || !BAKU_ITEM_KEYS.has(i.key))
+          .filter(
+            (i) =>
+              i.key === "paketKategori" || KOLOM_BIASA.has(i.key) || !BAKU_ITEM_KEYS.has(i.key),
+          )
           .map((i) => i.optionSource),
       ),
     ),
@@ -814,17 +740,23 @@ export function ProyekFormDialog({
     (k) => k.kegiatanId === selectedKegiatanId,
   );
 
+  // Buat proyek: paket di form (`paket`); edit: langsung /paket.
+  const daftarPaket: PaketIsian[] = isEdit ? paketServer : (watch("paket") ?? []);
+  const periodeForm = pilihPeriode(periodeList, daftarPaket.map((pk) => pk.tahunMulai));
+
   // Nilai isian 1 field (bawaan dari react-hook-form, custom dari
   // formValuesMap) — dipakai cek "Tampil jika".
   const itemValue = (key: string): unknown =>
-    // Syarat "Berlaku untuk kategori paket": kode semua kategori yang dipakai.
-    key === "paketKategori"
-      ? (isEdit ? paketServer : (watch("paket") ?? [])).map(
-          (pk) => kategoriList.find((k) => k.id === pk.kategoriId)?.kode,
-        )
-      : BAKU_ITEM_KEYS.has(key)
-      ? watch(key as keyof FormData)
-      : formValuesMap[key]?.value;
+    key === "kegiatanId"
+      ? selectedKegiatanId
+      : // Syarat "Berlaku untuk kategori paket": kode semua kategori yang dipakai.
+        key === "paketKategori"
+        ? daftarPaket.map(
+            (pk) => kategoriList.find((k) => k.id === pk.kategoriId)?.kode,
+          )
+        : BAKU_ITEM_KEYS.has(key)
+          ? watch(key as keyof FormData)
+          : formValuesMap[key]?.value;
   // Kanvas admin selalu menampilkan semua field (supaya bisa diatur).
   // Bagian bersyarat (panel "Atur bagian" → Tampil kalau): field di
   // dalamnya ikut tersembunyi & tidak dinilai/dikirim.
@@ -852,70 +784,64 @@ export function ProyekFormDialog({
           itemValue("paketKategori") as (string | undefined)[],
         )));
 
-  const valuasiItems =
-    formTemplate?.tabs
-      .find((t) => t.key === "valuasi")
-      ?.sections.flatMap((s) => s.items) ?? [];
-
-  const kinerjaItems = (
-    formTemplate?.tabs
-      .find((t) => t.key === "kinerja")
-      ?.sections.flatMap((s) => s.items) ?? []
-  ).filter((i) => isItemVisible(i));
-
-  // formTemplate di-fetch dengan activeOnly=true (lihat useEffect di atas) —
-  // jadi tab/item yang MUNCUL di situ sudah pasti aktif, yang tidak muncul
-  // berarti dinonaktifkan admin di kanvas Master Data. Belum ada template
-  // (kegiatan belum dipilih/belum sempat fetch) -> anggap semua aktif,
-  // jangan sampai form kosong sebelum sempat pilih kegiatan.
-  const TAB_KEY_MAP: Record<(typeof TABS)[number]["value"], string> = {
-    identitas: "identitas",
-    dasar: "dasar",
-    lokasi: "lokasi",
-    kriteria: "kesiapan",
-    pemaketan: "pemaketan",
-    tagging: "tematik",
-    valuasi: "valuasi",
-    kinerja: "kinerja",
-    dokumen: "dokumen",
-    evaluasi: "evaluasi",
+  // Deretan tab = tab di Form Proyek. Pengisi tidak melihat tab yang belum
+  // punya isian.
+  const visibleTabs = (formTemplate?.tabs ?? []).filter(
+    (t) => adminMode || t.sections.some((s) => s.items.length > 0),
+  );
+  const diminta = tabKey ?? tabDipilih;
+  const tabAktif = visibleTabs.some((t) => t.key === diminta)
+    ? diminta
+    : (visibleTabs[0]?.key ?? "");
+  const bukaTab = (key: string) => {
+    setVisitedTabs((prev) => new Set(prev).add(tabAktif).add(key));
+    setTabDipilih(key);
+    onActiveTabChange?.(key);
   };
-  // Non-admin: template di-fetch dengan activeOnly=true, jadi tab yang
-  // MUNCUL di situ sudah pasti aktif. Admin: fetch full tree, jadi cek
-  // `isActive` eksplisit (tab tetap ada di tree walau nonaktif).
-  const isTabActive = (value: (typeof TABS)[number]["value"]) => {
-    if (!formTemplate) return true;
-    const tab = formTemplate.tabs.find((t) => t.key === TAB_KEY_MAP[value]);
-    if (!tab) return false;
-    return adminMode ? tab.isActive !== false : true;
-  };
+  const tabPaket = visibleTabs.find((t) => t.key === "pemaketan")?.label ?? "Pemaketan";
+  const templateItemByKey = new Map(
+    visibleTabs
+      .flatMap((t) => t.sections.flatMap((s) => s.items))
+      .map((i) => [i.key, i] as const),
+  );
 
-  // Header tab (icon/judul/deskripsi) — icon & judul default dari config
-  // statis (sama urutan/isi dengan kanvas Master Data), deskripsi ikut apa
-  // yang diisi admin di sana (FormTab.description), fallback ke teks default
-  // kalau admin belum pernah isi.
-  const tabHeader = (value: (typeof TABS)[number]["value"]) => {
-    const tabKey = TAB_KEY_MAP[value] as TabKey;
-    const node = formTemplate?.tabs.find((t) => t.key === tabKey);
-    return {
-      icon: TAB_ICONS[tabKey],
-      title: node?.label || TABS.find((t) => t.value === value)!.label,
-      description: node?.description || TAB_DEFAULT_DESCRIPTIONS[tabKey],
-    };
+  // Nilai isian termasuk dokumen: benar-benar tersimpan/tertahan.
+  const nilaiIsian = (key: string): unknown => {
+    const it = templateItemByKey.get(key);
+    if (key === "dokumenPendukung") return (isEdit ? dokumenList : pendingFiles).length > 0;
+    if (it?.fieldType === "UPLOAD") return !!(pendingItemFiles[it.id] || itemDokumen[it.id]);
+    return itemValue(key);
   };
+  const kolomTambahanDari = (
+    section: FormTabNode["sections"][number],
+    item: FormItemNode,
+  ) => section.items.filter((c) => c.conditionItemId === item.key);
+
+  // ===== Skor di layar (total tab & badge "Coba isi form") — aturan sama
+  // dengan backend, lihat lib/form-score.ts. =====
+  const tampilSkor = !!formTemplate?.tampilSkor;
+  const skorItem = (section: FormTabNode["sections"][number], item: FormItemNode) =>
+    skorField(item, nilaiIsian, kolomTambahanDari(section, item), (pilihan) => {
+      if (!item.lampiran) return true;
+      const kunci = kunciDok(item.id, pilihan);
+      return !!(
+        formValuesMap[item.key]?.rincian?.[pilihan]?.ket?.trim() ||
+        pendingItemFiles[kunci] ||
+        itemDokumen[kunci]
+      );
+    });
   // Total skor isian 1 tab (tab ber-bobot yang semua skornya bisa dihitung
   // di layar — bukan rasio Valuasi yang dihitung server). null = tanpa label.
-  const totalSkorTab = (value: (typeof TABS)[number]["value"]) => {
-    const tabNode = formTemplate?.tabs.find((t) => t.key === TAB_KEY_MAP[value]);
-    if (!tabNode || tabNode.bobot == null) return null;
+  const totalSkorTab = (tab: FormTabNode) => {
+    if (!tampilSkor || tab.bobot == null) return null;
     // Aset dan Kinerja dinilai per kelompok di server (porsiKelompok).
-    if (tabNode.sections.some((s) => s.items.some((i) => i.fieldType === "INDIKATOR"))) {
-      const r = preview?.rincian?.find((x) => x.key === tabNode.key);
+    if (tab.sections.some((s) => s.items.some((i) => i.fieldType === "INDIKATOR"))) {
+      const r = preview?.rincian?.find((x) => x.key === tab.key);
       return r ? { dapat: r.dapat, maks: r.bobot } : null;
     }
     let dapat = 0;
     let maks = 0;
-    for (const section of tabNode.sections)
+    for (const section of tab.sections)
       for (const item of section.items) {
         if (!isItemVisible(item)) continue;
         if (item.thresholdValue != null) return null;
@@ -924,22 +850,17 @@ export function ProyekFormDialog({
         maks += sk.maks;
       }
     // Skor = bobot % langsung: batas tab = bobot tab (mis. 30).
-    return maks > 0
-      ? { dapat: Math.min(dapat, tabNode.bobot * 100), maks: tabNode.bobot * 100 }
-      : null;
+    return maks > 0 ? { dapat: Math.min(dapat, tab.bobot * 100), maks: tab.bobot * 100 } : null;
   };
 
-  const renderTabHeader = (value: (typeof TABS)[number]["value"]) => {
-    const tabKey = TAB_KEY_MAP[value] as TabKey;
-    if (adminMode && adminHandlers)
-      return adminHandlers.tabHeader(
-        tabKey,
-        formTemplate?.tabs.find((t) => t.key === tabKey),
-      );
-    const total = totalSkorTab(value);
+  const kepalaTab = (tab: FormTabNode) => {
+    if (adminMode && adminHandlers) return adminHandlers.tabHeader(tab);
+    const total = totalSkorTab(tab);
     return (
       <SectionHeader
-        {...tabHeader(value)}
+        icon={ikonTab(tab.key)}
+        title={tab.label}
+        description={tab.description}
         aside={
           total && (
             <span
@@ -954,337 +875,219 @@ export function ProyekFormDialog({
     );
   };
 
-  // Section aktif (sudah urut `order`) milik 1 tab, langsung dari
-  // formTemplate — dipakai renderTemplatedTab supaya urutan & pengelompokan
-  // field 100% ikut apa yang diatur admin di kanvas Master Data (termasuk
-  // utk field BAKU aplikasi, bukan cuma field custom).
-  const templateSections = (value: (typeof TABS)[number]["value"]) =>
-    formTemplate?.tabs.find((t) => t.key === TAB_KEY_MAP[value])?.sections ??
-    [];
-
-  // Render 1 tab dari section+item template: tiap item dicek dulu ke
-  // `renderers` (field baku, JSX-nya sudah ada & spesifik per field) — kalau
-  // key-nya tidak ada di situ, dianggap field custom & dirender generik
-  // lewat FieldControl. Judul section cuma ditampilkan mulai section ke-2
-  // (section pertama sudah terwakili oleh SectionHeader tab).
-
-  // ===== Skor di layar (badge per field & total tab) — aturan sama dengan
-  // backend, lihat lib/form-score.ts. =====
-  const templateItemByKey = new Map(
-    (formTemplate?.tabs ?? [])
-      .flatMap((t) => t.sections.flatMap((s) => s.items))
-      .map((i) => [i.key, i] as const),
-  );
-  // Nilai mentah utk skor: upload = file benar-benar tersimpan/tertahan.
-  const nilaiSkor = (key: string): unknown => {
-    const it = templateItemByKey.get(key);
-    if (key === "dokumenPendukung")
-      return isEdit ? dokumenList.length > 0 : pendingFiles.length > 0;
-    if (it?.fieldType === "UPLOAD" && !BAKU_ITEM_KEYS.has(key))
-      return !!(pendingItemFiles[it.id] || itemDokumen[it.id]);
-    return itemValue(key);
-  };
-  const kolomTambahanDari = (
-    section: FormTabNode["sections"][number],
-    item: FormItemNode,
-  ) => section.items.filter((c) => c.conditionItemId === item.key);
-  const skorItem = (
-    section: FormTabNode["sections"][number],
-    item: FormItemNode,
-  ) => skorField(item, nilaiSkor, kolomTambahanDari(section, item));
-
-  // Field yang selalu lebar penuh walau renderer-nya sendiri (lokasi).
-  const SELALU_PENUH = new Set(["provinceId", "latitude"]);
-
-  const renderTemplatedTab = (
-    value: (typeof TABS)[number]["value"],
-    renderers: Record<string, (item: FormItemNode) => React.ReactNode>,
-    gridClass: string,
-    // Saring bagian (mis. Pemaketan: cuma bagian sekali-per-proyek).
-    pakaiBagian: (s: FormTabNode["sections"][number]) => boolean = () => true,
-  ) => {
-    const sections = templateSections(value).filter(pakaiBagian);
-    const renderItem = (item: FormItemNode): React.ReactNode =>
-      renderers[item.key] ? (
-        renderers[item.key](item)
-      ) : (
-        <div key={item.id} className={cn(isItemWide(item) && "col-span-full")}>
-          <FieldControl
-            mode="fill"
-            item={item}
-            value={formValuesMap[item.key]}
-            onChange={(patch) => setFormValue(item.key, patch)}
-            sourceRows={rowsForItem(item, sourceData, itemValue, selectedKegiatanId)}
-            uploadedFileName={
-              pendingItemFiles[item.id]?.name ?? itemDokumen[item.id]?.fileName
-            }
-            uploading={uploadingItemKeys.has(item.id)}
-            onUpload={(files) => uploadItemFile(item, files)}
-            onRemoveUpload={() => hapusItemFile(item)}
-          />
-        </div>
-      );
-
-    if (adminMode && adminHandlers) {
-      const tabKey = TAB_KEY_MAP[value] as TabKey;
-      const tabId = formTemplate?.tabs.find((t) => t.key === tabKey)?.id ?? "";
-      return adminHandlers.sectionsBody(tabKey, tabId, sections, renderItem, gridClass);
-    }
-
-    // Field + kolom tambahannya (menjorok di bawah induk, section yang sama).
-    const renderPohon = (
-      section: FormTabNode["sections"][number],
-      item: FormItemNode,
-      depth: number,
-    ): React.ReactNode[] => {
-      if (!isItemVisible(item)) return [];
-      // Indikator 1 bagian = satu tabel, dirender di posisi indikator pertamanya.
-      if (item.fieldType === "INDIKATOR") {
-        const semua = section.items.filter((i) => i.fieldType === "INDIKATOR" && isItemVisible(i));
-        return semua[0]?.id !== item.id
-          ? []
-          : [
-              <div
-                key={item.id}
-                className="col-span-full"
-                onFocusCapture={sorot ? () => setSorot(null) : undefined}
-              >
-                <TabelIndikator
-                  items={semua}
-                  nilai={formValuesMap}
-                  onChange={(key, v) => setFormValue(key, { value: v })}
-                  sorot={sorot}
-                  paket={daftarPaket.map((pk) => ({
-                    name: pk.name,
-                    kode: kategoriList.find((k) => k.id === pk.kategoriId)?.kode,
-                    formValues: pk.formValues,
-                  }))}
-                />
-              </div>,
-            ];
-      }
-      const sk = item.thresholdValue == null ? skorItem(section, item) : null;
-      const penuh = depth > 0 || isItemWide(item) || SELALU_PENUH.has(item.key);
-      return [
-        <div
-          key={item.id}
-          data-item-key={item.key}
-          className={cn(
-            // grid-cols-1 + min-w-0: isian panjang (mis. Sasaran Kegiatan) dipotong, tidak menimpa kolom sebelah.
-            "relative grid min-w-0 grid-cols-1 gap-3",
-            penuh && "col-span-full",
-            depth > 0 && "border-l-2 border-primary/30 pl-4",
-            sorot === item.key && "sorot-kolom",
-          )}
-          style={depth > 0 ? { marginLeft: (depth - 1) * 16 } : undefined}
-          // Sorotan kolom wajib hilang begitu kolomnya disentuh.
-          onPointerDownCapture={sorot === item.key ? () => setSorot(null) : undefined}
-          onFocusCapture={sorot === item.key ? () => setSorot(null) : undefined}
-        >
-          {/* Badge skor per field cuma utk admin ("Coba isi form" = previewMode);
-              user biasa hanya melihat Total skor tab. */}
-          {previewMode && sk && sk.maks > 0 && (
-            <span
-              className={cn(
-                "absolute right-0 top-0 z-10 rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                sk.dapat > 0
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted text-muted-foreground",
-              )}
-            >
-              {sk.dapat > 0 ? `+${fmtSkor(sk.dapat)}` : `0 / ${fmtSkor(sk.maks)}`} skor
-            </span>
-          )}
-          {renderItem(item)}
-        </div>,
-        ...kolomTambahanDari(section, item).flatMap((c) =>
-          renderPohon(section, c, depth + 1),
-        ),
-      ];
-    };
-
-    const isi = sections.map((section) => {
-      const keys = new Set(section.items.map((i) => i.key));
-      const akar = section.items.filter(
-        (i) => !i.conditionItemId || !keys.has(i.conditionItemId),
-      );
-      return {
-        section,
-        nodes: akar.flatMap((i) => renderPohon(section, i, 0)),
-      };
-    }).filter((x) => x.nodes.length > 0);
-
+  /** 1 isian: `renderers` untuk yang bentuknya khusus, selain itu FieldControl. */
+  const renderItem = (asli: FormItemNode) => {
+    const item = ALWAYS_REQUIRED_BAKU_KEYS.has(asli.key) ? { ...asli, required: true } : asli;
+    const kolom = KOLOM_BIASA.has(item.key) ? (item.key as "projectName") : null;
     return (
-      <div className="space-y-5">
-        {isi.map(({ section, nodes }) => (
-          <div key={section.id} className="space-y-3">
-            {/* Judul bagian cuma perlu kalau tab punya >1 bagian (sama
-                dengan kanvas admin) — kalau 1, sering kembar nama field. */}
-            {isi.length > 1 && (
-              <p className="text-xs font-semibold text-muted-foreground pl-12">
-                {section.label}
-              </p>
-            )}
-            <div className={cn(gridClass, "pl-12")}>{nodes}</div>
-          </div>
-        ))}
+      <div className="min-w-0 space-y-1.5">
+        {adminMode && PEMAKETAN_INTI_KEYS.has(item.key) ? (
+          <PemaketanBakuPreview item={item} />
+        ) : (
+          (renderers[item.key]?.(item) ?? (
+            <FieldControl
+              mode="fill"
+              item={item}
+              value={kolom ? { value: watch(kolom) } : formValuesMap[item.key]}
+              onChange={(patch) =>
+                kolom
+                  ? setValue(kolom, (patch.value ?? "") as string, { shouldDirty: true })
+                  : setFormValue(item.key, patch)
+              }
+              sourceRows={rowsForItem(item, sourceData, itemValue, selectedKegiatanId)}
+              uploadedFileName={
+                pendingItemFiles[item.id]?.name ?? itemDokumen[item.id]?.fileName
+              }
+              uploading={uploadingItemKeys.has(item.id)}
+              onUpload={(files, pilihan) => uploadItemFile(kunciDok(item.id, pilihan), files)}
+              onRemoveUpload={(pilihan) => hapusItemFile(kunciDok(item.id, pilihan))}
+              dokumenBaris={(pilihan) => {
+                const kunci = kunciDok(item.id, pilihan);
+                if (uploadingItemKeys.has(kunci)) return { memuat: true };
+                const ditahan = pendingItemFiles[kunci];
+                return ditahan ? { fileName: ditahan.name } : itemDokumen[kunci];
+              }}
+            />
+          ))
+        )}
+        <PetunjukBawah item={item} />
       </div>
     );
   };
 
+  // Isian + kolom tambahannya (menjorok di bawah induk, bagian yang sama).
+  const renderPohon = (
+    section: FormTabNode["sections"][number],
+    item: FormItemNode,
+    depth: number,
+  ): React.ReactNode[] => {
+    // Rasio sudah tampil di tabel ringkasan tabnya (ValuasiPerKategori).
+    if (item.fieldType === "RASIO" || !isItemVisible(item)) return [];
+    // Indikator 1 bagian = satu tabel, dirender di posisi indikator pertamanya.
+    if (item.fieldType === "INDIKATOR") {
+      const semua = section.items.filter((i) => i.fieldType === "INDIKATOR" && isItemVisible(i));
+      return semua[0]?.id !== item.id
+        ? []
+        : [
+            <div
+              key={item.id}
+              className="col-span-full"
+              onFocusCapture={sorot ? () => setSorot(null) : undefined}
+            >
+              <TabelIndikator
+                items={semua}
+                nilai={formValuesMap}
+                onChange={(key, v) => setFormValue(key, { value: v })}
+                sorot={sorot}
+                paket={daftarPaket.map((pk) => ({
+                  name: pk.name,
+                  kode: kategoriList.find((k) => k.id === pk.kategoriId)?.kode,
+                  formValues: pk.formValues,
+                }))}
+              />
+            </div>,
+          ];
+    }
+    // Badge skor per isian cuma utk admin ("Coba isi form"); pengisi hanya
+    // melihat total skor tab.
+    const sk =
+      tampilSkor && previewMode && item.thresholdValue == null ? skorItem(section, item) : null;
+    return [
+      <div
+        key={item.id}
+        data-item-key={item.key}
+        className={cn(
+          // min-w-0: isian panjang (mis. Sasaran Kegiatan) dipotong, tidak menimpa kolom sebelah.
+          "relative min-w-0",
+          depth > 0 ? "col-span-full border-l-2 border-primary/30 pl-4" : kelasLebar(item),
+          sorot === item.key && "sorot-kolom",
+        )}
+        style={depth > 0 ? { marginLeft: (depth - 1) * 16 } : undefined}
+        // Sorotan kolom wajib hilang begitu kolomnya disentuh.
+        onPointerDownCapture={sorot === item.key ? () => setSorot(null) : undefined}
+        onFocusCapture={sorot === item.key ? () => setSorot(null) : undefined}
+      >
+        {sk && sk.maks > 0 && (
+          <span
+            className={cn(
+              "absolute right-0 top-0 z-10 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+              sk.dapat > 0
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            {sk.dapat > 0 ? `+${fmtSkor(sk.dapat)}` : `0 / ${fmtSkor(sk.maks)}`} skor
+          </span>
+        )}
+        {renderItem(item)}
+      </div>,
+      ...kolomTambahanDari(section, item).flatMap((c) => renderPohon(section, c, depth + 1)),
+    ];
+  };
 
-  // ===== Renderer field baku per tab — JSX PERSIS sama seperti sebelumnya,
-  // cuma dipindah jadi fungsi keyed-by-item.key & label dari item.label
-  // (bukan string hardcode lagi) supaya ikut apa yang diedit admin. =====
+  /** Isian 1 tab, urut & berkelompok persis seperti diatur di Form Proyek. */
+  const isianTab = (tab: FormTabNode) => {
+    if (adminMode && adminHandlers) return adminHandlers.sectionsBody(tab, renderItem);
+    const isi = tab.sections
+      // Bagian per paket jadi kartu di dialog paket.
+      .filter((s) => !s.perPaket)
+      .map((section) => {
+        const keys = new Set(section.items.map((i) => i.key));
+        return {
+          section,
+          nodes: section.items
+            .filter((i) => !i.conditionItemId || !keys.has(i.conditionItemId))
+            .flatMap((i) => renderPohon(section, i, 0)),
+        };
+      })
+      .filter((x) => x.nodes.length > 0);
+    return isi.map(({ section, nodes }) => (
+      <div key={section.id} className="space-y-3">
+        {/* Judul bagian cuma perlu kalau tab punya >1 bagian: kalau 1, sering
+            kembar nama tabnya. */}
+        {isi.length > 1 && <p className="pl-12 text-sm font-semibold">{section.label}</p>}
+        <div className={cn(GRID_FORM, "pl-12")}>{nodes}</div>
+      </div>
+    ));
+  };
+
+  // ===== Isian bawaan yang bentuknya khusus. Nama, petunjuk & teks kecilnya
+  // dari template (item.label, item.petunjuk, subLabel). =====
+  const barisKegiatan = kegiatanList.map((k) => ({ value: k.id, label: `${k.code} · ${k.name}` }));
 
   const identitasRenderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
+    kegiatanId: (item) => (
+      <FieldControl
+        mode="fill"
+        item={item}
+        // Kegiatan menentukan isi form, jadi tetap setelah proyek dibuat.
+        disabled={isEdit || previewMode || adminMode || !!akunKegiatanId}
+        value={{ value: selectedKegiatanId }}
+        onChange={(patch) => setSelectedKegiatanId(patch.value as string)}
+        sourceRows={barisKegiatan}
+      />
+    ),
     balaiId: (item) => (
-      <div key={item.id} className="space-y-2">
-        <Label>
-          {item.label} <span className="text-destructive">*</span>
-        </Label>
-        <Select
-          value={watch("balaiId")?.toString()}
-          onValueChange={(v) => setValue("balaiId", Number(v))}
-          onOpenChange={(o) => o && setBalaiSearch("")}
-          disabled={!!akunBalaiId && !adminMode}
-        >
-          <SelectTrigger className="w-full h-10">
-            <SelectValue placeholder="Pilih balai pelaksana" />
-          </SelectTrigger>
-          <SelectContent>
-            {balaiList.length > 20 && (
-              <SelectSearchBox
-                value={balaiSearch}
-                onChange={setBalaiSearch}
-                placeholder="Cari balai..."
-              />
-            )}
-            {balaiList
-              .filter(
-                (b) =>
-                  !balaiSearch ||
-                  `${b.shortName ?? ""} ${b.name}`
-                    .toLowerCase()
-                    .includes(balaiSearch.toLowerCase()),
-              )
-              .map((b) => (
-                <SelectItem key={b.id} value={b.id.toString()}>
-                  {b.shortName && (
-                    <span className="font-medium">{b.shortName}</span>
-                  )}
-                  <span
-                    className={
-                      b.shortName
-                        ? "text-muted-foreground ml-2"
-                        : "font-medium"
-                    }
+      <FieldControl
+        mode="fill"
+        item={item}
+        disabled={!!akunBalaiId && !adminMode}
+        value={{ value: watch("balaiId")?.toString() }}
+        onChange={(patch) => setValue("balaiId", Number(patch.value), { shouldDirty: true })}
+        sourceRows={balaiList.map((b) => ({
+          value: b.id.toString(),
+          label: `${b.shortName ? `${b.shortName} — ` : ""}${b.name}${b.isActive ? "" : " (nonaktif)"}`,
+        }))}
+      />
+    ),
+    skorEvaluasi: (item) =>
+      !tampilSkor || adminMode ? (
+        <div className="flex items-center justify-between gap-3 rounded-lg border px-4 py-3">
+          <p className="text-sm font-medium">{item.label}</p>
+          <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+            {tampilSkor ? "Dihitung otomatis" : (item.petunjuk ?? "Menyusul")}
+          </span>
+        </div>
+      ) : (
+        // Hi-fi HfForm10: cincin skor besar + bar per tab dinilai (bobot 0 tidak ditampilkan).
+        <div className="space-y-3">
+          <Label>{item.label}</Label>
+          <div className="flex flex-col items-start gap-6 sm:flex-row sm:items-center">
+            <CincinSkor nilai={(preview?.skorEvaluasi ?? 0) * 100} memuat={previewLoading} />
+            <div className="w-full min-w-0 flex-1 overflow-hidden rounded-xl border bg-card">
+              <div className="grid grid-cols-[minmax(0,1.6fr)_4.5rem_3rem_minmax(0,1.4fr)] gap-3 border-b px-4 py-2.5 text-xs font-semibold text-muted-foreground">
+                <span>Tab dinilai</span>
+                <span className="text-right">Didapat</span>
+                <span className="text-right">Bobot</span>
+                <span />
+              </div>
+              {(preview?.rincian ?? [])
+                .filter((r) => r.bobot > 0)
+                .map((r) => (
+                  <div
+                    key={r.key ?? r.label}
+                    className="grid grid-cols-[minmax(0,1.6fr)_4.5rem_3rem_minmax(0,1.4fr)] items-center gap-3 border-b px-4 py-2.5 text-sm last:border-b-0"
                   >
-                    {b.shortName ? `— ${b.name}` : b.name}
-                  </span>
-                  {!b.isActive && (
-                    <span className="text-destructive ml-2 text-xs">
-                      (nonaktif)
+                    <span className="truncate">{r.label}</span>
+                    <span className="text-right tabular-nums">{fmtSkor(r.dapat)}</span>
+                    <span className="text-right tabular-nums text-muted-foreground">{fmtSkor(r.bobot)}</span>
+                    <span className="h-1.5 overflow-hidden rounded-full bg-border">
+                      <span
+                        className="grafik-lebar block h-full rounded-full bg-sd-rm"
+                        style={{ width: `${Math.min(100, (r.dapat / r.bobot) * 100)}%` }}
+                      />
                     </span>
-                  )}
-                </SelectItem>
-              ))}
-          </SelectContent>
-        </Select>
-        {errors.balaiId && (
-          <p className="text-destructive text-xs">{errors.balaiId.message}</p>
-        )}
-      </div>
-    ),
-    periodeId: (item) => (
-      <div key={item.id} className="space-y-2">
-        <Label>
-          {item.label} <span className="text-destructive">*</span>
-        </Label>
-        <Select
-          value={watch("periodeId")?.toString()}
-          onValueChange={(v) => setValue("periodeId", Number(v))}
-        >
-          <SelectTrigger className="w-full h-10">
-            <SelectValue placeholder="Pilih periode anggaran" />
-          </SelectTrigger>
-          <SelectContent>
-            {periodeList.map((p) => (
-              <SelectItem key={p.id} value={p.id.toString()}>
-                <span className="font-medium">{p.label}</span>
-                {p.isActive && (
-                  <Badge variant="default" className="ml-2 text-xs py-0">
-                    Aktif
-                  </Badge>
-                )}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {errors.periodeId && (
-          <p className="text-destructive text-xs">
-            {errors.periodeId.message}
-          </p>
-        )}
-      </div>
-    ),
-    projectName: (item) => (
-      <div key={item.id} className={cn("space-y-2", isItemWide(item) && "col-span-full")}>
-        <Label>
-          {item.label} <span className="text-destructive">*</span>
-        </Label>
-        <Input
-          className="h-10"
-          placeholder="Contoh: Pembangunan Sumur Air Tanah di Kota Palangkaraya"
-          {...register("projectName")}
-        />
-        {errors.projectName && (
-          <p className="text-destructive text-xs">
-            {errors.projectName.message}
-          </p>
-        )}
-      </div>
-    ),
-    wilayahSungaiId: (item) => (
-      <div key={item.id} className="space-y-2">
-        <Label>
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Select
-          value={watch("wilayahSungaiId") || NONE}
-          onValueChange={(v) =>
-            setValue("wilayahSungaiId", v === NONE ? "" : v)
-          }
-          onOpenChange={(o) => o && setWsSearch("")}
-        >
-          <SelectTrigger className="w-full h-10">
-            <SelectValue placeholder="Pilih wilayah sungai" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE}>— Tidak ada —</SelectItem>
-            {wilayahSungaiList.length > 20 && (
-              <SelectSearchBox
-                value={wsSearch}
-                onChange={setWsSearch}
-                placeholder="Cari wilayah sungai..."
-              />
-            )}
-            {wilayahSungaiList
-              .filter((w) =>
-                !wsSearch
-                  ? true
-                  : w.name.toLowerCase().includes(wsSearch.toLowerCase()),
-              )
-              .map((w) => (
-                <SelectItem key={w.id} value={w.id}>
-                  {w.name}
-                </SelectItem>
-              ))}
-          </SelectContent>
-        </Select>
-      </div>
-    ),
+                  </div>
+                ))}
+              {!(preview?.rincian ?? []).some((r) => r.bobot > 0) && (
+                <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+                  Belum ada tab berbobot di form kegiatan ini (atur bobot di Master Data › Form Proyek).
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      ),
   };
 
   // Wilayah administratif (provinsi s/d desa) & peta (titik/garis/poligon)
@@ -1305,7 +1108,7 @@ export function ProyekFormDialog({
 
   const lokasiRenderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
     provinceId: (item) => (
-      <div key={item.id} className="space-y-2 col-span-full">
+      <div className="space-y-2">
         <Label>
           {item.label}
           {item.required && <span className="text-destructive"> *</span>}
@@ -1322,11 +1125,8 @@ export function ProyekFormDialog({
         />
       </div>
     ),
-    // Sudah tercakup "Wilayah Administratif" — dihapus dari template oleh
-    // migrasi 20261005000000, ini cuma jaga-jaga template lama.
-    cityId: () => null,
     latitude: (item) => (
-      <div key={item.id} className="space-y-2 col-span-full">
+      <div className="space-y-2">
         <Label>
           {item.label}
           {item.required && <span className="text-destructive"> *</span>}
@@ -1344,60 +1144,6 @@ export function ProyekFormDialog({
           }}
           onWilayahDetected={setWilayah}
           readOnly={previewMode}
-        />
-      </div>
-    ),
-  };
-
-  const dasarRenderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
-    sumberUsulanProyek: (item) => (
-      <div key={item.id} className={cn("space-y-2", isItemWide(item) && "col-span-full")}>
-        <Label>
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Select
-          value={watch("sumberUsulanProyek") || NONE}
-          onValueChange={(v) =>
-            setValue("sumberUsulanProyek", v === NONE ? undefined : v, {
-              shouldDirty: true,
-            })
-          }
-        >
-          <SelectTrigger className="h-10 w-full">
-            <SelectValue placeholder="Pilih sumber usulan" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE}>— Tidak ada —</SelectItem>
-            {sumberUsulanList.map((s) => (
-              <SelectItem key={s.id} value={s.name}>
-                {s.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-    ),
-    // Kapan field ini muncul diatur lewat "Tampil jika" di kanvas (kondisi
-    // template), bukan aturan di sini.
-    sumberUsulanLainnya: (item) => (
-      <div key={item.id} className={cn("space-y-2", isItemWide(item) && "col-span-full")}>
-        <Label>
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Input className="h-10" {...register("sumberUsulanLainnya")} />
-      </div>
-    ),
-    justifikasiProyek: (item) => (
-      <div key={item.id} className={cn("space-y-2", isItemWide(item) && "col-span-full")}>
-        <Label>
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Textarea
-          placeholder="Jelaskan alasan/latar belakang pelaksanaan proyek ini"
-          {...register("justifikasiProyek")}
         />
       </div>
     ),
@@ -1498,19 +1244,21 @@ export function ProyekFormDialog({
   };
 
   // Tahun penanda = semua tahun periode proyek (keputusan 20 Okt).
-  const periodePenanda = periodeList.find((pr) => pr.id === watch("periodeId"));
-  const tahunPenanda = periodePenanda
-    ? Array.from({ length: periodePenanda.endYear - periodePenanda.startYear + 1 }, (_, i) => periodePenanda.startYear + i)
+  const tahunPenanda = periodeForm
+    ? Array.from({ length: periodeForm.endYear - periodeForm.startYear + 1 }, (_, i) => periodeForm.startYear + i)
     : [];
+  /** Teks kotak pilihan bertingkat: "Pilih …", atau "Pilih <induk> dulu". */
+  const pilih = (label: string, indukKosong?: string) =>
+    indukKosong ? `Pilih ${namaBiasa(indukKosong)} dulu` : `Pilih ${namaBiasa(label)}`;
   const taggingRenderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
     kegiatanPrioritasId: (item) => (
-      <div key={item.id} className={cn("space-y-2", isItemWide(item) && "col-span-full")}>
+      <div className="space-y-2">
         <p className="text-xs font-medium text-muted-foreground">{item.label}</p>
         <div className="grid grid-cols-3 gap-4">
           <div className="space-y-2">
             <Label>{subLabel(item, "pn")}</Label>
             <Select
-              value={selectedPnId || NONE}
+              value={selectedPnId}
               onValueChange={(v) => {
                 const id = v === NONE ? "" : v;
                 setSelectedPnId(id);
@@ -1519,7 +1267,7 @@ export function ProyekFormDialog({
               }}
             >
               <SelectTrigger className="h-10 w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1">
-                <SelectValue placeholder="Pilih PN" />
+                <SelectValue placeholder={pilih(subLabel(item, "pn"))} />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={NONE}>— Tidak ada —</SelectItem>
@@ -1537,7 +1285,7 @@ export function ProyekFormDialog({
           <div className="space-y-2">
             <Label>{subLabel(item, "pp")}</Label>
             <Select
-              value={selectedPpId || NONE}
+              value={selectedPpId}
               onValueChange={(v) => {
                 const id = v === NONE ? "" : v;
                 setSelectedPpId(id);
@@ -1546,7 +1294,7 @@ export function ProyekFormDialog({
               disabled={!selectedPnId}
             >
               <SelectTrigger className="h-10 w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1">
-                <SelectValue placeholder="Pilih PN dulu" />
+                <SelectValue placeholder={pilih(subLabel(item, "pp"), selectedPnId ? "" : subLabel(item, "pn"))} />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={NONE}>— Tidak ada —</SelectItem>
@@ -1567,14 +1315,14 @@ export function ProyekFormDialog({
           <div className="space-y-2">
             <Label>{subLabel(item, "kp")}</Label>
             <Select
-              value={watch("kegiatanPrioritasId") || NONE}
+              value={watch("kegiatanPrioritasId") || ""}
               onValueChange={(v) =>
                 setValue("kegiatanPrioritasId", v === NONE ? "" : v)
               }
               disabled={!selectedPpId}
             >
               <SelectTrigger className="h-10 w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1">
-                <SelectValue placeholder="Pilih PP dulu" />
+                <SelectValue placeholder={pilih(subLabel(item, "kp"), selectedPpId ? "" : subLabel(item, "pp"))} />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={NONE}>— Tidak ada —</SelectItem>
@@ -1598,11 +1346,11 @@ export function ProyekFormDialog({
       </div>
     ),
     indikatorSasaranProgramId: (item) => (
-      <React.Fragment key={item.id}>
+      <div className="space-y-3">
         <div className="space-y-2">
           <Label>{subLabel(item, "sp")}</Label>
           <Select
-            value={selectedSpId || NONE}
+            value={selectedSpId}
             onValueChange={(v) => {
               const id = v === NONE ? "" : v;
               setSelectedSpId(id);
@@ -1610,7 +1358,7 @@ export function ProyekFormDialog({
             }}
           >
             <SelectTrigger className="w-full h-9 text-xs min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1">
-              <SelectValue placeholder="Pilih (opsional)" />
+              <SelectValue placeholder={pilih(subLabel(item, "sp"))} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={NONE}>— Tidak ada —</SelectItem>
@@ -1628,49 +1376,33 @@ export function ProyekFormDialog({
           {item.required && <span className="text-destructive"> *</span>}
         </Label>
           <Select
-            value={watch("indikatorSasaranProgramId") || NONE}
+            value={watch("indikatorSasaranProgramId") || ""}
             onValueChange={(v) =>
               setValue("indikatorSasaranProgramId", v === NONE ? "" : v)
             }
             disabled={!selectedSpId}
-            onOpenChange={(o) => o && setIspSearch("")}
           >
             <SelectTrigger className="w-full h-9 text-xs">
-              <SelectValue
-                placeholder={selectedSpId ? "Pilih (opsional)" : "Pilih SP dulu"}
-              />
+              <SelectValue placeholder={pilih(item.label, selectedSpId ? "" : subLabel(item, "sp"))} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={NONE}>— Tidak ada —</SelectItem>
-              {ispOptions.length > 20 && (
-                <SelectSearchBox
-                  value={ispSearch}
-                  onChange={setIspSearch}
-                  placeholder="Cari ISP..."
-                />
-              )}
-              {ispOptions
-                .filter(
-                  (i) =>
-                    !ispSearch ||
-                    i.name.toLowerCase().includes(ispSearch.toLowerCase()),
-                )
-                .map((i) => (
-                  <SelectItem key={i.id} value={i.id}>
-                    {i.name}
-                  </SelectItem>
-                ))}
+              {ispOptions.map((i) => (
+                <SelectItem key={i.id} value={i.id}>
+                  {i.name}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
-      </React.Fragment>
+      </div>
     ),
     indikatorSasaranKegiatanId: (item) => (
-      <React.Fragment key={item.id}>
+      <div className="space-y-3">
         <div className="space-y-2">
           <Label>{subLabel(item, "sk")}</Label>
           <Select
-            value={selectedSkId || NONE}
+            value={selectedSkId}
             onValueChange={(v) => {
               const id = v === NONE ? "" : v;
               setSelectedSkId(id);
@@ -1678,7 +1410,7 @@ export function ProyekFormDialog({
             }}
           >
             <SelectTrigger className="w-full h-9 text-xs min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1">
-              <SelectValue placeholder="Pilih (opsional)" />
+              <SelectValue placeholder={pilih(subLabel(item, "sk"))} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={NONE}>— Tidak ada —</SelectItem>
@@ -1696,89 +1428,25 @@ export function ProyekFormDialog({
           {item.required && <span className="text-destructive"> *</span>}
         </Label>
           <Select
-            value={watch("indikatorSasaranKegiatanId") || NONE}
+            value={watch("indikatorSasaranKegiatanId") || ""}
             onValueChange={(v) =>
               setValue("indikatorSasaranKegiatanId", v === NONE ? "" : v)
             }
             disabled={!selectedSkId}
-            onOpenChange={(o) => o && setIskSearch("")}
           >
             <SelectTrigger className="w-full h-9 text-xs">
-              <SelectValue
-                placeholder={selectedSkId ? "Pilih (opsional)" : "Pilih SK dulu"}
-              />
+              <SelectValue placeholder={pilih(item.label, selectedSkId ? "" : subLabel(item, "sk"))} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={NONE}>— Tidak ada —</SelectItem>
-              {iskOptions.length > 20 && (
-                <SelectSearchBox
-                  value={iskSearch}
-                  onChange={setIskSearch}
-                  placeholder="Cari ISK..."
-                />
-              )}
-              {iskOptions
-                .filter(
-                  (i) =>
-                    !iskSearch ||
-                    i.name.toLowerCase().includes(iskSearch.toLowerCase()),
-                )
-                .map((i) => (
-                  <SelectItem key={i.id} value={i.id}>
-                    {i.name}
-                  </SelectItem>
-                ))}
+              {iskOptions.map((i) => (
+                <SelectItem key={i.id} value={i.id}>
+                  {i.name}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
-      </React.Fragment>
-    ),
-    tematikRenjaId: (item) => (
-      <div key={item.id} className="space-y-2">
-        <Label>
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Select
-          value={watch("tematikRenjaId") || NONE}
-          onValueChange={(v) => setValue("tematikRenjaId", v === NONE ? "" : v)}
-        >
-          <SelectTrigger className="w-full h-9 text-xs">
-            <SelectValue placeholder="Pilih (opsional)" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE}>— Tidak ada —</SelectItem>
-            {tematikList.map((t) => (
-              <SelectItem key={t.id} value={t.id}>
-                {t.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-    ),
-    pkpnId: (item) => (
-      <div key={item.id} className="space-y-2">
-        <Label>
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Select
-          value={watch("pkpnId") || NONE}
-          onValueChange={(v) => setValue("pkpnId", v === NONE ? "" : v)}
-        >
-          <SelectTrigger className="w-full h-9 text-xs">
-            <SelectValue placeholder="Pilih (opsional)" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE}>— Tidak ada —</SelectItem>
-            {pkpnList.map((p) => (
-              <SelectItem key={p.id} value={p.id}>
-                {p.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
       </div>
     ),
     fkb: (item) => (
@@ -1811,50 +1479,6 @@ export function ProyekFormDialog({
         disabled={previewMode}
       />
     ),
-    taggingDinamis: (item) => (
-      <div key={item.id} className={cn("space-y-2", isItemWide(item) && "col-span-full")}>
-        <Label>
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Select
-          value={NONE}
-          onValueChange={(v) => {
-            if (v !== NONE) tambahTaggingDinamis(v);
-          }}
-        >
-          <SelectTrigger className="h-9 text-xs w-full">
-            <SelectValue placeholder="Tambah tag..." />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE} disabled>
-              Tambah tag...
-            </SelectItem>
-            {taggingDinamisMaster
-              .filter((t) => !taggingDinamis.includes(t.name))
-              .map((t) => (
-                <SelectItem key={t.id} value={t.name}>
-                  {t.name}
-                </SelectItem>
-              ))}
-          </SelectContent>
-        </Select>
-        <div className="flex flex-wrap gap-2">
-          {taggingDinamis.map((t) => (
-            <Badge key={t} variant="secondary" className="gap-1">
-              {t}
-              <button
-                type="button"
-                onClick={() => hapusTaggingDinamis(t)}
-                className="ml-1 hover:text-destructive"
-              >
-                <X size={11} />
-              </button>
-            </Badge>
-          ))}
-        </div>
-      </div>
-    ),
   };
 
   const dokumenRenderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
@@ -1881,7 +1505,7 @@ export function ProyekFormDialog({
         />
         {uploadingDokumen && (
           <p className="text-xs text-muted-foreground flex items-center gap-1.5">
-            <Loader2 size={12} className="animate-spin" /> Mengupload...
+            <Loader2 size={12} className="animate-spin" /> Mengunggah…
           </p>
         )}
         {!isEdit && pendingFiles.length > 0 && (
@@ -1904,7 +1528,7 @@ export function ProyekFormDialog({
               </div>
             ))}
             <p className="text-xs text-muted-foreground">
-              File di atas akan diupload setelah proyek disimpan.
+              Dokumen di atas diunggah setelah proyek disimpan.
             </p>
           </div>
         )}
@@ -1936,49 +1560,14 @@ export function ProyekFormDialog({
         )}
       </div>
     ),
-    catatanPembina: (item) => (
-      <div key={item.id} className="space-y-2">
-        <Label className="text-xs">
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Textarea {...register("catatanPembina")} />
-      </div>
-    ),
-    catatanSspsda: (item) => (
-      <div key={item.id} className="space-y-2">
-        <Label className="text-xs">
-          {item.label}
-          {item.required && <span className="text-destructive"> *</span>}
-        </Label>
-        <Textarea {...register("catatanSspsda")} />
-      </div>
-    ),
   };
 
-  const hasEvaluasi =
-    !selectedKegiatanId ||
-    !!kegiatanList.find((k) => k.id === selectedKegiatanId)?.formTemplate;
-  // Mode admin selalu lihat SEMUA tab (termasuk nonaktif, supaya bisa
-  // ditoggle balik) — mode lain cuma tab yang aktif, persis form asli.
-  const visibleTabs = adminMode
-    ? TABS
-    : hasEvaluasi
-      ? TABS.filter((t) => isTabActive(t.value))
-      : TABS.filter((t) => t.value === "identitas" || t.value === "pemaketan");
-
-  useEffect(() => {
-    if (!visibleTabs.some((t) => t.value === activeTab)) {
-      setActiveTab("identitas");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasEvaluasi, formTemplate]);
-
-  const allTabsVisited = visibleTabs.every((t) => visitedTabs.has(t.value));
-  const jumlahTabDibuka = visibleTabs.filter((t) => visitedTabs.has(t.value)).length;
+  const dibuka = (key: string) => key === tabAktif || visitedTabs.has(key);
+  const jumlahTabDibuka = visibleTabs.filter((t) => dibuka(t.key)).length;
+  const allTabsVisited = jumlahTabDibuka === visibleTabs.length;
   // Buat proyek: selama belum di tab terakhir, tombol utama pindah ke tab
-  // berikutnya; "Buat Proyek" baru muncul di tab terakhir (Evaluasi).
-  const idxTab = visibleTabs.findIndex((t) => t.value === activeTab);
+  // berikutnya; "Buat Proyek" baru muncul di tab terakhir.
+  const idxTab = visibleTabs.findIndex((t) => t.key === tabAktif);
   const tabBerikut = isEdit ? undefined : visibleTabs[idxTab + 1];
   // Pasangan "Selanjutnya": selain di tab pertama, tombol kiri kembali ke tab
   // sebelumnya (bukan menutup form). Menutup tetap lewat tombol X.
@@ -1986,22 +1575,19 @@ export function ProyekFormDialog({
   // Buat proyek baru: kegiatan dulu, baru tab-tab form (isinya ikut kegiatan).
   // Kegiatan yang form-nya belum disusun admin tidak bisa dipakai membuat proyek.
   const kegiatanTerpilih = kegiatanList.find((k) => k.id === selectedKegiatanId);
-  const formKegiatanKosong =
-    !adminMode && !previewMode && !isEdit && !!selectedKegiatanId &&
-    formTemplate !== null && formTemplate.tabs.length === 0;
+  const formKosong = !!formTemplate && !templateItemByKey.has("projectName");
   const perluPilihKegiatan =
-    !adminMode && !isEdit && !previewMode && (!selectedKegiatanId || formKegiatanKosong || !kegiatanSiap);
-
-  useEffect(() => {
-    onActiveTabChange?.(TAB_KEY_MAP[activeTab as (typeof TABS)[number]["value"]]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab]);
+    !adminMode && !isEdit && !previewMode && (!selectedKegiatanId || formKosong || !kegiatanSiap);
+  const pesanFormKosong = formTemplate?.gagal
+    ? "Form kegiatan ini gagal dimuat. Tutup lalu buka lagi."
+    : selectedKegiatanId
+      ? "Form kegiatan ini belum disusun admin (Master Data › Form Proyek)."
+      : "Proyek ini belum terhubung ke kegiatan, jadi formnya belum bisa ditampilkan.";
 
   // ===== Tab Pemaketan — bagian "per paket" jadi kartu di PaketDialog;
   // bagian sekali-per-proyek (saldo, kategori, izin, daftar paket) dirender
-  // di tab ini. Buat proyek: paket di form (`paket`); edit: langsung /paket.
+  // di tab ini.
   const paketTemplateSections = paketSections(formTemplate?.tabs);
-  const daftarPaket: PaketIsian[] = isEdit ? paketServer : (watch("paket") ?? []);
   // Per paket (dipisah utk "paket lain" di dialog) & gabungan semua tahun.
   const ringkasPerPaket = daftarPaket.map((pk) => ringkasIsianPaket(pk, roList, komponenList, kategoriList));
   const ringkasDaftar = ringkasPerPaket.flat();
@@ -2025,14 +1611,6 @@ export function ProyekFormDialog({
       )
       .catch(() => setSatkerNama({}));
   }, [open, balaiForm]);
-  const periodeForm = periodeList.find((pr) => pr.id === watch("periodeId"));
-  const periodeSaldo = periodeForm ?? periodeList.find((pr) => pr.isActive) ?? periodeList[0];
-  const tahunIni = new Date().getFullYear();
-  const tahunSaldo = periodeSaldo
-    ? tahunIni >= periodeSaldo.startYear && tahunIni <= periodeSaldo.endYear
-      ? tahunIni
-      : periodeSaldo.startYear
-    : undefined;
 
   const simpanPaket = async (pk: PaketIsian) => {
     const idx = paketEdit?.idx ?? null;
@@ -2101,7 +1679,7 @@ export function ProyekFormDialog({
               id={`saldo-${field}`}
               desimal={!rp}
               className={cn("h-10", rp && "pl-9")}
-              placeholder="0"
+              placeholder={item.petunjuk ?? "0"}
               disabled={previewMode}
               value={batas}
               onChange={(v) => setValue(field, v ?? null, { shouldDirty: true })}
@@ -2136,13 +1714,14 @@ export function ProyekFormDialog({
       return item && !isItemVisible(item) ? undefined : itemValue(key);
     },
     selectedKegiatanId,
+    isEdit ? fromFormValueRows(editData?.formValues) : formValuesMap,
   );
 
   const pemaketanRenderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
     saldoVolumeRo: saldoRenderer("saldoVolumeRo", false, "B"),
     saldoVolumeIro: saldoRenderer("saldoVolumeIro", false, "C"),
     satkerBolehUbahPaket: (item) => (
-      <label key={item.id} className="flex items-center gap-3 self-end rounded-lg border px-3 py-2.5 text-sm">
+      <label className="flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm">
         <input
           type="checkbox"
           className="h-4 w-4 accent-primary"
@@ -2156,7 +1735,7 @@ export function ProyekFormDialog({
     daftarPaket: (item) => {
       const total = daftarPaket.reduce((sum, pk) => sum + totalPaket(pk), 0);
       return (
-        <div key={item.id} className="col-span-full space-y-2">
+        <div className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-medium">
@@ -2251,6 +1830,15 @@ export function ProyekFormDialog({
     },
   };
 
+  const renderers: Record<string, (item: FormItemNode) => React.ReactNode> = {
+    ...identitasRenderers,
+    ...lokasiRenderers,
+    ...kriteriaRenderers,
+    ...taggingRenderers,
+    ...dokumenRenderers,
+    ...pemaketanRenderers,
+  };
+
   const spOptionsFiltered = (() => {
     const kegiatan = kegiatanList.find((k) => k.id === selectedKegiatanId);
     if (!kegiatan) return sasaranProgramList;
@@ -2266,19 +1854,6 @@ export function ProyekFormDialog({
     spOptionsFiltered.find((sp) => sp.id === selectedSpId)?.indikator ?? [];
   const iskOptions =
     skOptionsFiltered.find((sk) => sk.id === selectedSkId)?.indikator ?? [];
-
-  const taggingDinamis = watch("taggingDinamis") ?? [];
-  const tambahTaggingDinamis = (v: string) => {
-    if (!v || taggingDinamis.includes(v)) return;
-    setValue("taggingDinamis", [...taggingDinamis, v], { shouldDirty: true });
-  };
-  const hapusTaggingDinamis = (v: string) => {
-    setValue(
-      "taggingDinamis",
-      taggingDinamis.filter((t) => t !== v),
-      { shouldDirty: true },
-    );
-  };
 
   const uploadDokumen = async (proyekId: string, files: File[]) => {
     if (!files.length) return;
@@ -2307,58 +1882,60 @@ export function ProyekFormDialog({
     }
   };
 
-  const postItemFile = async (proyekId: string, itemId: string, file: File) => {
+  const postItemFile = async (proyekId: string, kunci: string, file: File) => {
+    const [itemId, pilihan] = kunci.split("|");
     const formData = new FormData();
     formData.append("files", file);
     formData.append("formItemId", itemId);
+    if (pilihan) formData.append("barisId", pilihan);
     const res = await api.post(`/proyek/${proyekId}/dokumen`, formData, {
       headers: { "Content-Type": "multipart/form-data" },
     });
-    return res.data[0] as { id: string; fileName: string };
+    return res.data[0] as { id: string; fileName: string; filePath: string };
   };
 
-  // Upload file utk field bertipe UPLOAD di form dinamis, per FormItem.
+  // Upload file field form dinamis, per field / pilihan centang (kunciDok).
   // Proyek belum ada (create) -> file ditahan dulu (pendingItemFiles),
   // diupload sekaligus setelah "Buat Proyek" sukses (lihat onSubmit).
   // Proyek sudah ada (edit) -> upload langsung, ditag formItemId.
-  const uploadItemFile = async (item: FormItemNode, files: File[]) => {
+  const uploadItemFile = async (kunci: string, files: File[]) => {
     const file = files[0];
     if (!file) return;
     if (!isEdit) {
-      setPendingItemFiles((prev) => ({ ...prev, [item.id]: file }));
+      setPendingItemFiles((prev) => ({ ...prev, [kunci]: file }));
       return;
     }
-    setUploadingItemKeys((prev) => new Set(prev).add(item.id));
+    setUploadingItemKeys((prev) => new Set(prev).add(kunci));
     try {
-      const doc = await postItemFile(editData!.id, item.id, file);
-      setItemDokumen((prev) => ({ ...prev, [item.id]: doc }));
+      const doc = await postItemFile(editData!.id, kunci, file);
+      setItemDokumen((prev) => ({ ...prev, [kunci]: doc }));
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Gagal upload file");
     } finally {
       setUploadingItemKeys((prev) => {
         const next = new Set(prev);
-        next.delete(item.id);
+        next.delete(kunci);
         return next;
       });
     }
   };
 
-  const hapusItemFile = async (item: FormItemNode) => {
-    if (pendingItemFiles[item.id]) {
+  const hapusItemFile = async (kunci: string) => {
+    if (pendingItemFiles[kunci]) {
       setPendingItemFiles((prev) => {
         const next = { ...prev };
-        delete next[item.id];
+        delete next[kunci];
         return next;
       });
       return;
     }
-    const doc = itemDokumen[item.id];
+    const doc = itemDokumen[kunci];
     if (!doc) return;
     try {
       await api.delete(`/proyek/dokumen/${doc.id}`);
       setItemDokumen((prev) => {
         const next = { ...prev };
-        delete next[item.id];
+        delete next[kunci];
         return next;
       });
     } catch (err: any) {
@@ -2405,9 +1982,8 @@ export function ProyekFormDialog({
         }]
       : [],
   );
-  const kegiatanPreview = selectedKegiatanId;
   const previewKey = JSON.stringify({
-    kegiatanPreview,
+    selectedKegiatanId,
     formValuesMap,
     sumberUsulanProyek: watchedForPreview.sumberUsulanProyek,
     sumberUsulanLainnya: watchedForPreview.sumberUsulanLainnya,
@@ -2432,7 +2008,7 @@ export function ProyekFormDialog({
   });
 
   useEffect(() => {
-    if (!open || !kegiatanPreview) {
+    if (!tampilSkor || adminMode || !open || !selectedKegiatanId) {
       setPreview(null);
       return;
     }
@@ -2440,7 +2016,7 @@ export function ProyekFormDialog({
       setPreviewLoading(true);
       api
         .post("/proyek/preview-skor", {
-          kegiatanId: kegiatanPreview,
+          kegiatanId: selectedKegiatanId,
           sumberUsulanProyek: watchedForPreview.sumberUsulanProyek,
           sumberUsulanLainnya: watchedForPreview.sumberUsulanLainnya || undefined,
           justifikasiProyek: watchedForPreview.justifikasiProyek || undefined,
@@ -2472,12 +2048,11 @@ export function ProyekFormDialog({
     }, 500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, previewKey]);
+  }, [open, previewKey, tampilSkor, adminMode]);
 
-  // Select opsional pakai sentinel NONE -> "" saat "tidak dipilih" (Radix
-  // Select tidak boleh value=""), tapi field-field ini FK di backend — kirim
-  // string kosong = Prisma coba cari baris ber-id "" dan gagal foreign key
-  // constraint. Konversi ke undefined dulu sebelum dikirim.
+  // Pilihan yang dikosongkan ("— Tidak ada —") bernilai "" di form, padahal
+  // kolomnya FK di backend: dikirim sebagai null supaya benar-benar terhapus
+  // (undefined tidak ikut terkirim, jadi nilai lamanya tetap tersimpan).
   const bersihkanFkKosong = <T extends Record<string, any>>(obj: T): T => {
     const fkKeys = [
       "wilayahSungaiId",
@@ -2489,7 +2064,7 @@ export function ProyekFormDialog({
     ] as const;
     const cleaned: Record<string, any> = { ...obj };
     for (const key of fkKeys) {
-      if (cleaned[key] === "") cleaned[key] = undefined;
+      if (cleaned[key] === "") cleaned[key] = null;
     }
     return cleaned as T;
   };
@@ -2515,16 +2090,25 @@ export function ProyekFormDialog({
         if (pendingFiles.length) {
           await uploadDokumen(res.data.id, pendingFiles);
         }
-        const stagedItemFiles = Object.entries(pendingItemFiles);
-        if (stagedItemFiles.length) {
-          await Promise.all(
-            stagedItemFiles.map(([itemId, file]) =>
-              postItemFile(res.data.id, itemId, file),
-            ),
-          );
-          setPendingItemFiles({});
-        }
+        // Dokumen pilihan yang batal dicentang/dihapus tidak ikut diunggah.
+        const unggah = Object.entries(pendingItemFiles).filter(([kunci]) => {
+          const [itemId, pilihan] = kunci.split("|");
+          const item = [...templateItemByKey.values()].find((i) => i.id === itemId);
+          const nilai = item && formValuesMap[item.key]?.value;
+          return !pilihan || (Array.isArray(nilai) && (nilai as string[]).includes(pilihan));
+        });
+        // Proyek sudah terbuat: unggahan yang gagal cukup diberitahukan,
+        // supaya "Buat Proyek" tidak ditekan ulang dan proyeknya jadi dua.
+        const gagal = (
+          await Promise.allSettled(unggah.map(([kunci, file]) => postItemFile(res.data.id, kunci, file)))
+        ).flatMap((h, i) => (h.status === "rejected" ? [unggah[i][1].name] : []));
+        setPendingItemFiles({});
         toast.success("Proyek berhasil dibuat");
+        if (gagal.length)
+          toast.error(
+            `Dokumen ini gagal diunggah: ${gagal.join(", ")}. Unggah ulang lewat Edit Proyek.`,
+            { duration: 10000 },
+          );
       }
       onSuccess();
     } catch (err: any) {
@@ -2532,466 +2116,229 @@ export function ProyekFormDialog({
     }
   };
 
-  // Nilai kosong generik (string/number/boolean/array) — dipakai baik utk
-  // item generik (lewat formValuesMap) maupun field baku non-wajib-baku
-  // (lewat watch(), react-hook-form).
-  const isEmptyValue = (v: unknown) =>
-    v == null || v === "" || (Array.isArray(v) && v.length === 0);
+  // Isian masih kosong? "Tidak" di kolom ya/tidak milik proyek tetap jawaban.
+  const isianKosong = (item: FormItemNode) => {
+    if (item.key === "daftarPaket") return !daftarPaket.length;
+    if (item.key === "latitude")
+      return watch("tipeKoordinat") === "TITIK"
+        ? watch("latitude") == null
+        : (watch("coordinates") ?? []).length < 2;
+    const v = nilaiIsian(item.key);
+    return (
+      v == null ||
+      v === "" ||
+      (v === false && !(item.key in schema.shape)) ||
+      (Array.isArray(v) && v.length === 0)
+    );
+  };
 
-  // Validasi gagal (mis. Nama Proyek kosong) tapi field itu ada di tab yang
-  // sedang tidak aktif — tanpa ini tombol submit terkesan "tidak ngaruh"
-  // karena error-nya tidak kelihatan sama sekali.
-  // Validasi "wajib diisi" utk item generik DAN field baku yang boleh
-  // dibuat opsional (item.required cuma data kosong tanpa ini — supaya
-  // beneran ngefek, dicek manual di sini sebelum submit, sama seperti
-  // onInvalid: loncat ke tab yang error + toast). `balaiId`/`periodeId`/
-  // `projectName` DIKECUALIKAN — kolomnya NOT NULL di database (lihat
-  // model Proyek), jadi wajib-nya dikunci lewat zod `schema` di atas, tidak
-  // bisa dibikin opsional dari kanvas admin.
-  // hanyaTab: cek satu tab saja (tombol "Selanjutnya"), termasuk field
-  // baku yang selalu wajib (nama proyek, balai, periode) di tab itu.
-  const findMissingRequiredItem = (hanyaTab?: string) => {
-    if (!formTemplate) return null;
-    for (const tabNode of formTemplate.tabs) {
-      if (tabNode.isActive === false) continue;
-      const tabValue = TABS.find(
-        (t) => TAB_KEY_MAP[t.value] === tabNode.key,
-      )?.value;
-      if (!tabValue || (hanyaTab && tabValue !== hanyaTab)) continue;
-      for (const section of tabNode.sections) {
+  /** Isian wajib pertama yang masih kosong: di semua tab, atau satu tab saja
+   * (tombol "Selanjutnya"). */
+  const isianWajibKosong = (hanyaTab?: string) => {
+    for (const tab of visibleTabs) {
+      if (hanyaTab && tab.key !== hanyaTab) continue;
+      for (const section of tab.sections) {
         // Bagian per paket dicek di dialog paket.
-        if (section.isActive === false || section.perPaket) continue;
+        if (section.perPaket) continue;
         for (const item of section.items) {
-          if (item.key === "daftarPaket") {
-            if (item.isActive !== false && item.required && !daftarPaket.length)
-              return { tabValue, label: item.label, key: item.key };
-            continue;
-          }
-          if (item.isActive === false || !isItemVisible(item)) continue;
-          if (ALWAYS_REQUIRED_BAKU_KEYS.has(item.key)) {
-            if (hanyaTab && isEmptyValue(watch(item.key as keyof FormData)))
-              return { tabValue, label: item.label, key: item.key };
-            continue;
-          }
-          if (!item.required) continue;
+          const wajib = item.required || ALWAYS_REQUIRED_BAKU_KEYS.has(item.key);
+          if (!wajib || hanyaTampil(item) || !isItemVisible(item)) continue;
           // Dijumlah dari paket & tanpa eksisting: tidak ada yang diisi di proyek.
           if (item.indikator?.tanpaEksisting && !pengembanganDiProyek(item.indikator)) continue;
-          const isBaku = BAKU_ITEM_KEYS.has(item.key);
-          const isEmpty = isBaku
-            ? item.key === "dokumenPendukung"
-              ? isEdit
-                ? dokumenList.length === 0
-                : pendingFiles.length === 0
-              : item.key === "latitude"
-                ? watch("tipeKoordinat") === "TITIK"
-                  ? watch("latitude") == null
-                  : (watch("coordinates") ?? []).length < 2
-                : isEmptyValue(watch(item.key as keyof FormData))
-            : item.fieldType === "UPLOAD"
-              ? !pendingItemFiles[item.id] && !itemDokumen[item.id]
-              : item.fieldType === "CHECKBOX" && !item.optionSource && !item.options.length
-                ? !formValuesMap[item.key]?.value
-                : isEmptyValue(formValuesMap[item.key]?.value);
-          if (isEmpty) return { tabValue, label: item.label, key: item.key };
+          if (isianKosong(item)) return { tab: tab.key, item };
         }
       }
     }
     return null;
   };
 
-  // Kolom wajib di tab aktif yang masih kosong -> "Selanjutnya" dikunci.
-  const kurangDiTab = tabBerikut ? findMissingRequiredItem(activeTab) : null;
+  // Isian wajib di tab aktif yang masih kosong -> "Selanjutnya" dikunci.
+  const kurangDiTab = tabBerikut ? isianWajibKosong(tabAktif) : null;
 
+  // Isian wajib sudah dicek isianWajibKosong; yang sampai sini tinggal isian
+  // yang bentuknya salah atau tidak ada di form kegiatan ini.
   const onInvalid = (errs: FieldErrors<FormData>) => {
-    const firstField = Object.keys(errs)[0];
-    const tab = firstField ? FIELD_TO_TAB[firstField] : undefined;
-    if (tab) setActiveTab(tab);
-    const tabLabel = TABS.find((t) => t.value === tab)?.label;
+    const key = Object.keys(errs)[0];
+    const tab = visibleTabs.find((t) => t.sections.some((s) => s.items.some((i) => i.key === key)));
+    if (tab) bukaTab(tab.key);
     toast.error(
-      tabLabel
-        ? `Lengkapi field yang wajib diisi di tab "${tabLabel}"`
-        : "Lengkapi field yang wajib diisi",
+      tab
+        ? `Periksa lagi isian "${templateItemByKey.get(key)!.label}" di tab "${tab.label}"`
+        : "Ada isian yang belum benar atau belum ada di form kegiatan ini. Hubungi admin.",
     );
   };
 
-  // Body tab (spinner saat loading, atau Tabs lengkap) dihitung SEKALI di
-  // sini, dipakai baik dibungkus Sheet (modal, mode fill/preview) maupun
-  // ditanam langsung inline di halaman (mode admin embedded) — supaya
-  // markup-nya selalu identik di kedua tempat.
-  const tabsBody = loadingMaster ? (
-          <div className="flex items-center justify-center py-20">
-            <Loader2 className="animate-spin text-muted-foreground" size={28} />
-            <span className="ml-3 text-sm text-muted-foreground">
-              Memuat data referensi...
-            </span>
+  // Yang dihitung aplikasi, tampil di atas isian tabnya.
+  const isiOtomatis = (tab: FormTabNode): React.ReactNode => {
+    if (adminMode) return null;
+    if (tab.key === "pemaketan")
+      return (
+        <RingkasSaldoProyek
+          kegiatanId={selectedKegiatanId}
+          dari={periodeForm?.startYear}
+          sampai={periodeForm?.endYear}
+          proyekId={editData?.id}
+          alokasi={daftarPaket.flatMap((pk) => pk.alokasi)}
+        />
+      );
+    // Rasio dihitung otomatis dari alokasi paket (lihat form-skor.ts di backend).
+    if (tab.key === "valuasi")
+      return (
+        <ValuasiPerKategori
+          rasio={tab.sections
+            .flatMap((s) => s.items)
+            .filter((i) => i.fieldType === "RASIO" && isItemVisible(i))}
+          perKategori={perKategori}
+          paket={daftarPaket}
+          jumlahTanpaKategori={daftarPaket.filter((pk) => !pk.kategoriId).length}
+          tabPaket={tabPaket}
+          tampilSkor={tampilSkor}
+        />
+      );
+    // Indikator mengikuti kategori paket yang dipakai (TabelIndikator).
+    if (tab.key === "kinerja") {
+      const adaKategori = daftarPaket.some((pk) => pk.kategoriId);
+      const adaIsian = tab.sections.some((s) => s.items.some(isItemVisible));
+      if (!adaIsian && !adaKategori)
+        return (
+          <div className="ml-12 rounded-xl border-2 border-dashed p-6 text-center text-xs text-muted-foreground">
+            Indikator mengikuti kategori paket. Isi paket di tab {tabPaket}, lalu kembali ke tab ini.
           </div>
-        ) : perluPilihKegiatan ? (
-          <div className="px-6 py-5">
-            <div className="space-y-4">
-              <div className="space-y-1">
-                <p className="text-[15px] font-semibold">Pilih kegiatan untuk memulai</p>
-                <p className="text-sm text-muted-foreground">
-                  Isian form menyesuaikan kegiatan yang dipilih. Saldo kegiatan langsung terlihat.
-                </p>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="pilih-kegiatan-awal">Kegiatan</Label>
-                <Select
-                  value={selectedKegiatanId || undefined}
-                  onValueChange={(v) => setSelectedKegiatanId(v)}
-                >
-                  <SelectTrigger
-                    id="pilih-kegiatan-awal"
-                    className="h-10 w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1"
+        );
+      return [
+        !adaIsian && "Belum ada indikator untuk kategori paket di proyek ini.",
+        !adaKategori && `Indikator lain muncul setelah kategori paket dipilih di tab ${tabPaket}.`,
+        tampilSkor &&
+          adaIsian &&
+          "Skor bertambah untuk tiap kelompok yang punya pengembangan, khusus paket berkategori Utama.",
+      ].map(
+        (teks) =>
+          teks && (
+            <p key={teks} className="pl-12 text-xs text-muted-foreground">
+              {teks}
+            </p>
+          ),
+      );
+    }
+    return null;
+  };
+
+  // Badan form dihitung SEKALI di sini, dipakai baik dibungkus Sheet (modal)
+  // maupun ditanam langsung di halaman (kanvas admin) supaya selalu sama.
+  const tabsBody =
+    loadingMaster || (!perluPilihKegiatan && !!selectedKegiatanId && !formTemplate) ? (
+      <div className="flex items-center justify-center py-20">
+        <Loader2 className="animate-spin text-muted-foreground" size={28} />
+        <span className="ml-3 text-sm text-muted-foreground">Memuat form…</span>
+      </div>
+    ) : perluPilihKegiatan ? (
+      <div className="space-y-4 px-6 py-5">
+        <div className="space-y-1">
+          <p className="text-[15px] font-semibold">Pilih kegiatan untuk memulai</p>
+          <p className="text-sm text-muted-foreground">
+            Isian form menyesuaikan kegiatan yang dipilih.
+          </p>
+        </div>
+        <div className="space-y-2">
+          <FieldControl
+            mode="fill"
+            // Form belum termuat: nama isiannya belum bisa diambil dari template.
+            item={{ id: "kegiatan", key: "kegiatanId", label: "Kegiatan", fieldType: "DROPDOWN", required: true, options: [] }}
+            value={{ value: selectedKegiatanId }}
+            onChange={(patch) => setSelectedKegiatanId(patch.value as string)}
+            sourceRows={barisKegiatan}
+          />
+          {formKosong && (
+            <p role="alert" className="text-sm text-destructive">
+              {pesanFormKosong} Pilih kegiatan lain atau hubungi admin.
+            </p>
+          )}
+        </div>
+      </div>
+    ) : !visibleTabs.length ? (
+      <p role="alert" className="px-6 py-20 text-center text-sm text-muted-foreground">
+        {pesanFormKosong}
+      </p>
+    ) : (
+      <Tabs
+        value={tabAktif}
+        onValueChange={bukaTab}
+        className={cn("flex-1 min-h-0", embedded && "flex-none")}
+      >
+        <div className={cn("flex items-end gap-2 pt-1", adminMode ? "px-0" : "px-6")}>
+          <TabsList className="h-auto min-w-0 flex-1 flex-wrap justify-start gap-x-1 gap-y-0 rounded-none border-0 border-b bg-transparent p-0">
+            {visibleTabs.map((t) => (
+              <TabsTrigger
+                key={t.key}
+                value={t.key}
+                className={cn(
+                  "-mb-px h-11 flex-none gap-1.5 rounded-none border-0 border-b-2 border-transparent px-2.5 text-sm font-medium text-muted-foreground shadow-none hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none",
+                  t.isActive === false && "opacity-50",
+                )}
+              >
+                {!adminMode && !isEdit && !previewMode && dibuka(t.key) && (
+                  <span aria-label="sudah dibuka" className="text-ok">✓</span>
+                )}
+                {t.label}
+                {t.isActive === false && (
+                  <span className="text-[10px] font-normal">(disembunyikan)</span>
+                )}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {adminHandlers?.ujungTab}
+        </div>
+
+        <SheetBody
+          className={cn(
+            adminMode ? "px-0 py-6" : "px-6 py-6",
+            embedded && "flex-none overflow-visible",
+          )}
+        >
+          {visibleTabs.map((t) => (
+            <TabsContent key={t.key} value={t.key} className="space-y-5">
+              {t.key === tabAktif && (
+                <>
+                  {kepalaTab(t)}
+                  {/* Akun Satker: saldo & paket cuma bisa diisi kalau saklar
+                      izin dari pusat/Balai menyala. */}
+                  <fieldset
+                    disabled={t.key === "pemaketan" && !adminMode && !bolehUbahPaket}
+                    className="m-0 min-w-0 space-y-5 border-0 p-0"
                   >
-                    <SelectValue placeholder="Pilih kegiatan" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {kegiatanList.map((k) => (
-                      <SelectItem key={k.id} value={k.id}>
-                        <span className="font-mono text-[10px] mr-1 shrink-0">
-                          {k.code}
-                        </span>
-                        <span className="min-w-0 truncate">{k.name}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {selectedKegiatanId && tahunSaldo && !formKegiatanKosong && (
-                  <InfoSaldoKegiatan kegiatanId={selectedKegiatanId} tahun={tahunSaldo} />
-                )}
-                {formKegiatanKosong && (
-                  <p role="alert" className="text-sm text-destructive">
-                    Form kegiatan ini belum disusun admin (Master Data › Form Proyek).
-                    Pilih kegiatan lain atau hubungi admin.
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <Tabs
-            value={activeTab}
-            onValueChange={(v) => {
-              setActiveTab(v);
-              setVisitedTabs((prev) => new Set(prev).add(v));
-            }}
-            className={cn("flex-1 min-h-0", embedded && "flex-none")}
-          >
-            <div className={cn("pt-1", adminMode ? "px-0" : "px-6")}>
-              <TabsList className="h-auto w-full flex-wrap justify-start gap-x-1 gap-y-0 rounded-none border-0 border-b bg-transparent p-0">
-                {visibleTabs.map((t) => (
-                  <TabsTrigger
-                    key={t.value}
-                    value={t.value}
-                    className={cn(
-                      "-mb-px h-11 flex-none gap-1.5 rounded-none border-0 border-b-2 border-transparent px-2.5 text-sm font-medium text-muted-foreground shadow-none hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none",
-                      adminMode && !isTabActive(t.value) && "opacity-50",
-                    )}
-                  >
-                    {!adminMode && !isEdit && !previewMode && visitedTabs.has(t.value) && (
-                      <span aria-label="sudah dibuka" className="text-ok">✓</span>
-                    )}
-                    {tabHeader(t.value).title}
-                    {adminMode && !isTabActive(t.value) && (
-                      <span className="text-[10px] font-normal">(disembunyikan)</span>
-                    )}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </div>
-
-            <SheetBody
-              className={cn(
-                adminMode ? "px-0 py-6" : "px-6 py-6",
-                embedded && "flex-none overflow-visible",
-              )}
-            >
-              {/* === TAB 1: IDENTITAS PROYEK === */}
-              <TabsContent value="identitas" className="space-y-5">
-                {renderTabHeader("identitas")}
-                {/* Kegiatan bukan FormItem (dipakai menentukan template-nya
-                    sendiri, jadi tidak bisa ikut diatur di kanvas) — tetap
-                    field tersendiri di luar loop template, selalu tampil. */}
-                <div
-                  className={cn(KEGIATAN_GRID_CLASS, "pl-12 mb-5", adminMode && "hidden")}
-                >
-                  <div className="space-y-2">
-                    <Label>Kegiatan</Label>
-                    <Select
-                      value={selectedKegiatanId || NONE}
-                      onValueChange={(v) =>
-                        setSelectedKegiatanId(v === NONE ? "" : v)
-                      }
-                      disabled={isEdit || previewMode || !!akunKegiatanId}
-                    >
-                      <SelectTrigger className="h-10 w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1">
-                        <SelectValue placeholder="Pilih kegiatan" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {kegiatanList.map((k) => (
-                          <SelectItem key={k.id} value={k.id}>
-                            <span className="font-mono text-[10px] mr-1 shrink-0">
-                              {k.code}
-                            </span>
-                            <span className="min-w-0 truncate">{k.name}</span>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                {renderTemplatedTab(
-                  "identitas",
-                  identitasRenderers,
-                  TAB_GRID_CLASS.identitas!,
-                )}
-                {!adminMode && selectedKegiatanId && tahunSaldo && (
-                  <InfoSaldoKegiatan
-                    aksen
-                    kegiatanId={selectedKegiatanId}
-                    tahun={tahunSaldo}
-                    kecualiProyek={editData?.id}
-                  />
-                )}
-              </TabsContent>
-
-              {/* === TAB 2: DASAR PELAKSANAAN === */}
-              <TabsContent value="dasar" className="space-y-5">
-                {renderTabHeader("dasar")}
-                {renderTemplatedTab(
-                  "dasar",
-                  dasarRenderers,
-                  TAB_GRID_CLASS.dasar!,
-                )}
-              </TabsContent>
-
-              {/* === TAB: LOKASI PROYEK === */}
-              <TabsContent value="lokasi" className="space-y-5">
-                {renderTabHeader("lokasi")}
-                {renderTemplatedTab(
-                  "lokasi",
-                  lokasiRenderers,
-                  TAB_GRID_CLASS.lokasi!,
-                )}
-              </TabsContent>
-
-              {/* === TAB 3: KRITERIA TEKNIS === */}
-              <TabsContent value="kriteria" className="space-y-5">
-                {renderTabHeader("kriteria")}
-                {renderTemplatedTab(
-                  "kriteria",
-                  kriteriaRenderers,
-                  TAB_GRID_CLASS.kesiapan!,
-                )}
-              </TabsContent>
-
-              {/* === TAB 4: PEMAKETAN === */}
-              <TabsContent value="pemaketan" className="space-y-5">
-                {renderTabHeader("pemaketan")}
-                {adminMode && adminHandlers ? (
-                  <>
-                    {adminHandlers.note("pemaketan")}
-                    {renderTemplatedTab(
-                      "pemaketan",
-                      Object.fromEntries(
-                        [...PAKET_BAKU_KEYS, ...PEMAKETAN_PROYEK_KEYS].map((k) => [
-                          k,
-                          (item: FormItemNode) => <PemaketanBakuPreview key={item.id} item={item} />,
-                        ]),
-                      ),
-                      "grid grid-cols-1 sm:grid-cols-2 gap-3",
-                    )}
-                  </>
-                ) : (
-                  // Akun Satker: saldo, kategori & paket cuma bisa diisi kalau
-                  // saklar izin dari pusat/Balai menyala.
-                  <fieldset disabled={!bolehUbahPaket} className="m-0 min-w-0 space-y-4 border-0 p-0">
-                    {selectedKegiatanId && (
-                      <RingkasSaldoProyek
-                        kegiatanId={selectedKegiatanId}
-                        dari={periodeForm?.startYear}
-                        sampai={periodeForm?.endYear}
-                        proyekId={editData?.id}
-                        alokasi={daftarPaket.flatMap((pk) => pk.alokasi)}
-                      />
-                    )}
-                    {renderTemplatedTab(
-                      "pemaketan",
-                      pemaketanRenderers,
-                      "grid grid-cols-1 sm:grid-cols-2 gap-4",
-                      (sec) => !sec.perPaket,
-                    )}
+                    {isiOtomatis(t)}
+                    {isianTab(t)}
                   </fieldset>
-                )}
-                {!adminMode && (
-                  <PaketDialog
-                    open={!!paketEdit}
-                    onClose={() => setPaketEdit(null)}
-                    onSave={simpanPaket}
-                    sections={paketTemplateSections}
-                    value={paketEdit?.idx != null ? daftarPaket[paketEdit.idx] : null}
-                    kegiatanId={selectedKegiatanId}
-                    balaiId={balaiForm}
-                    satkerTerkunci={akunSatkerId}
-                    tahunMin={periodeForm?.startYear}
-                    tahunMax={periodeForm?.endYear}
-                    saldo={saldoForm}
-                    paketLain={ringkasPerPaket.filter((_, i) => i !== paketEdit?.idx).flat()}
-                    proyekId={editData?.id}
-                    tagging={taggingProyek}
-                    proyekTersimpan={isEdit}
-                    indikator={itemIndikator(formTemplate?.tabs)}
-                    alokasiLain={daftarPaket.filter((_, i) => i !== paketEdit?.idx).flatMap((pk) => pk.alokasi)}
-                    breadcrumb={[
-                      { label: watch("projectName") || "Proyek baru", onClick: () => setPaketEdit(null) },
-                      { label: paketEdit?.idx != null ? "Edit paket" : "Tambah paket" },
-                    ]}
-                  />
-                )}
-              </TabsContent>
-
-              {/* === TAB 5: TAGGING === */}
-              <TabsContent value="tagging" className="space-y-6">
-                {renderTabHeader("tagging")}
-                {renderTemplatedTab(
-                  "tagging",
-                  taggingRenderers,
-                  TAB_GRID_CLASS.tematik!,
-                )}
-              </TabsContent>
-
-              {/* === TAB: VALUASI PROYEK === generik dari template; kriteria
-                  rasio dihitung OTOMATIS server-side dari alokasi paket vs
-                  ambang batas Master Data (lihat form-skor.ts). */}
-              <TabsContent value="valuasi" className="space-y-5">
-                {renderTabHeader("valuasi")}
-                {!adminMode && (
-                  <ValuasiPerKategori
-                    rasio={(formTemplate?.tabs.find((t) => t.key === "valuasi")?.sections ?? [])
-                      .flatMap((sec) => sec.items)
-                      .filter((i) => i.fieldType === "RASIO" && isItemVisible(i))}
-                    perKategori={perKategori}
-                    paket={daftarPaket}
-                    jumlahTanpaKategori={daftarPaket.filter((pk) => !pk.kategoriId).length}
-                  />
-                )}
-                {renderTemplatedTab(
-                  "valuasi",
-                  // Form user: rasio sudah tampil di tabel ringkasan di atas.
-                  adminMode
-                    ? {}
-                    : Object.fromEntries(
-                        (formTemplate?.tabs.find((t) => t.key === "valuasi")?.sections ?? [])
-                          .flatMap((sec) => sec.items)
-                          .filter((i) => i.fieldType === "RASIO")
-                          .map((i) => [i.key, () => null]),
-                      ),
-                  TAB_GRID_CLASS.valuasi!,
-                )}
-              </TabsContent>
-
-              {/* === TAB: ASET DAN KINERJA === indikator mengikuti kategori
-                  paket yang dipakai (TabelIndikator); field lain generik. */}
-              <TabsContent value="kinerja" className="space-y-5">
-                {renderTabHeader("kinerja")}
-                {adminMode && adminHandlers ? (
-                  renderTemplatedTab("kinerja", {}, TAB_GRID_CLASS.kinerja!)
-                ) : (
-                <div className="pl-12 space-y-3">
-                  {!kinerjaItems.length && !daftarPaket.some((pk) => pk.kategoriId) ? (
-                    <div className="rounded-xl border-2 border-dashed p-6 text-center text-muted-foreground text-xs">
-                      Pilih kategori paket di tab Pemaketan dulu.
-                    </div>
-                  ) : kinerjaItems.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      Belum ada indikator untuk kategori paket di proyek ini.
-                    </p>
-                  ) : (
-                    <div className="-ml-12 space-y-5">
-                      {!daftarPaket.some((pk) => pk.kategoriId) && (
-                        <p className="pl-12 text-xs text-muted-foreground">
-                          Indikator lain muncul setelah kategori paket dipilih di tab Pemaketan.
-                        </p>
-                      )}
-                      <p className="pl-12 text-xs text-muted-foreground">
-                        Skor bertambah untuk tiap kelompok yang punya pengembangan, khusus paket berkategori Utama.
-                      </p>
-                      {renderTemplatedTab("kinerja", {}, TAB_GRID_CLASS.kinerja!)}
-                    </div>
+                  {t.key === "pemaketan" && !adminMode && (
+                    <PaketDialog
+                      open={!!paketEdit}
+                      onClose={() => setPaketEdit(null)}
+                      onSave={simpanPaket}
+                      sections={paketTemplateSections}
+                      value={paketEdit?.idx != null ? daftarPaket[paketEdit.idx] : null}
+                      kegiatanId={selectedKegiatanId}
+                      balaiId={balaiForm}
+                      satkerTerkunci={akunSatkerId}
+                      saldo={saldoForm}
+                      paketLain={ringkasPerPaket.filter((_, i) => i !== paketEdit?.idx).flat()}
+                      proyekId={editData?.id}
+                      tagging={taggingProyek}
+                      proyekTersimpan={isEdit}
+                      indikator={itemIndikator(formTemplate?.tabs)}
+                      alokasiLain={daftarPaket.filter((_, i) => i !== paketEdit?.idx).flatMap((pk) => pk.alokasi)}
+                      breadcrumb={[
+                        { label: watch("projectName") || "Proyek baru", onClick: () => setPaketEdit(null) },
+                        { label: paketEdit?.idx != null ? "Edit paket" : "Tambah paket" },
+                      ]}
+                    />
                   )}
-                </div>
-                )}
-              </TabsContent>
-
-              {/* === TAB 6: DOKUMEN & CATATAN === */}
-              <TabsContent value="dokumen" className="space-y-6">
-                {renderTabHeader("dokumen")}
-                {renderTemplatedTab(
-                  "dokumen",
-                  dokumenRenderers,
-                  TAB_GRID_CLASS.dokumen!,
-                )}
-              </TabsContent>
-
-              {/* === TAB 10: EVALUASI PROYEK === read-only, dihitung otomatis
-                  & LIVE dari isian tab Dasar Pelaksanaan/Kesiapan Teknis/
-                  Tematik/Valuasi/Kinerja sesuai template Form Proyek
-                  (Master Data) kegiatan yang dipilih — lihat form-skor.ts
-                  di backend. */}
-              <TabsContent value="evaluasi" className="space-y-5">
-                {renderTabHeader("evaluasi")}
-                {adminMode && adminHandlers ? (
-                  adminHandlers.note("evaluasi")
-                ) : (
-                <div className="space-y-4 sm:pl-12">
-                  {!kegiatanPreview ? (
-                    <div className="rounded-xl border-2 border-dashed p-6 text-center text-muted-foreground text-xs">
-                      Pilih kegiatan dulu — skor evaluasi mengikuti form kegiatan proyek.
-                    </div>
-                  ) : (
-                    // Hi-fi HfForm10: cincin skor besar + bar per tab dinilai (bobot 0 tidak ditampilkan).
-                    <div className="flex flex-col items-start gap-6 sm:flex-row sm:items-center">
-                      <CincinSkor nilai={(preview?.skorEvaluasi ?? 0) * 100} memuat={previewLoading} />
-                      <div className="w-full min-w-0 flex-1 overflow-hidden rounded-xl border bg-card">
-                        <div className="grid grid-cols-[minmax(0,1.6fr)_4.5rem_3rem_minmax(0,1.4fr)] gap-3 border-b px-4 py-2.5 text-xs font-semibold text-muted-foreground">
-                          <span>Tab dinilai</span>
-                          <span className="text-right">Didapat</span>
-                          <span className="text-right">Bobot</span>
-                          <span />
-                        </div>
-                        {(preview?.rincian ?? [])
-                          .filter((r) => r.bobot > 0)
-                          .map((r) => (
-                            <div
-                              key={r.key ?? r.label}
-                              className="grid grid-cols-[minmax(0,1.6fr)_4.5rem_3rem_minmax(0,1.4fr)] items-center gap-3 border-b px-4 py-2.5 text-sm last:border-b-0"
-                            >
-                              <span className="truncate">{r.label}</span>
-                              <span className="text-right tabular-nums">{fmtSkor(r.dapat)}</span>
-                              <span className="text-right tabular-nums text-muted-foreground">{fmtSkor(r.bobot)}</span>
-                              <span className="h-1.5 overflow-hidden rounded-full bg-border">
-                                <span
-                                  className="grafik-lebar block h-full rounded-full bg-sd-rm"
-                                  style={{ width: `${Math.min(100, (r.dapat / r.bobot) * 100)}%` }}
-                                />
-                              </span>
-                            </div>
-                          ))}
-                        {!(preview?.rincian ?? []).some((r) => r.bobot > 0) && (
-                          <p className="px-4 py-6 text-center text-xs text-muted-foreground">
-                            Belum ada tab berbobot di form kegiatan ini (atur bobot di Master Data › Form Proyek).
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-                )}
-              </TabsContent>
-            </SheetBody>
-          </Tabs>
-  );
+                </>
+              )}
+            </TabsContent>
+          ))}
+        </SheetBody>
+      </Tabs>
+    );
 
   if (embedded) {
     return (
@@ -3060,7 +2407,7 @@ export function ProyekFormDialog({
               </Button>
               <Button
                 type="button"
-                disabled={loadingMaster || !selectedKegiatanId || formKegiatanKosong || !formTemplate}
+                disabled={loadingMaster || !formTemplate || formKosong}
                 onClick={() => setKegiatanSiap(true)}
               >
                 Selanjutnya
@@ -3080,7 +2427,7 @@ export function ProyekFormDialog({
                   variant="outline"
                   onClick={() => {
                     setSorot(null);
-                    setActiveTab(tabSebelum.value);
+                    bukaTab(tabSebelum.key);
                   }}
                 >
                   <ChevronLeft className="mr-1 h-4 w-4" />
@@ -3100,10 +2447,9 @@ export function ProyekFormDialog({
                   aria-disabled={!!kurangDiTab}
                   className={cn(kurangDiTab && "opacity-50 cursor-not-allowed")}
                   onClick={() => {
-                    if (kurangDiTab) return tunjukKolom(kurangDiTab.key);
+                    if (kurangDiTab) return tunjukKolom(kurangDiTab.item.key);
                     setSorot(null);
-                    setActiveTab(tabBerikut.value);
-                    setVisitedTabs((prev) => new Set(prev).add(tabBerikut.value));
+                    bukaTab(tabBerikut.key);
                   }}
                 >
                   Selanjutnya
@@ -3113,23 +2459,23 @@ export function ProyekFormDialog({
               <Button
                 type="button"
                 onClick={() => {
-                  const missing = findMissingRequiredItem();
-                  if (missing) {
-                    setActiveTab(missing.tabValue);
-                    tunjukKolom(missing.key);
-                    toast.error(`Lengkapi field wajib "${missing.label}"`);
+                  const kurang = isianWajibKosong();
+                  if (kurang) {
+                    bukaTab(kurang.tab);
+                    tunjukKolom(kurang.item.key);
+                    toast.error(`Lengkapi isian wajib "${kurang.item.label}"`);
                     return;
                   }
                   const lebih = statusSaldo(saldoForm, ringkasDaftar).find((x) => x.lebih);
                   if (lebih) {
-                    setActiveTab("pemaketan");
+                    bukaTab("pemaketan");
                     toast.error(`${lebih.nama} paket melebihi saldo`);
                     return;
                   }
                   handleSubmit(onSubmit, onInvalid)();
                 }}
                 disabled={
-                  isSubmitting || loadingMaster || (!isEdit && !allTabsVisited)
+                  isSubmitting || loadingMaster || !visibleTabs.length || (!isEdit && !allTabsVisited)
                 }
               >
                 {isSubmitting && (

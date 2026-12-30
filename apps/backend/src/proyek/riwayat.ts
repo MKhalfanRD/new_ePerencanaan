@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { storedValue } from '../common/form-value-rows';
+import { pilihanTambahan, storedValue } from '../common/form-value-rows';
 import { KEY_TAGGING, labelTagging } from '../paket/tagging';
 import { LABEL_STATUS } from './alur-status';
 import { KonfigIndikator, teksIndikator } from './indikator';
@@ -46,13 +46,13 @@ const BAWAAN: Bawaan[] = [
   [
     'provinceId',
     'Wilayah administratif',
-    'Lokasi Proyek',
+    'Visual dan Pelaporan',
     (p) => [p.provinceName, p.cityName, p.districtName, p.villageName].filter(Boolean).join(' › '),
   ],
   [
     'latitude',
     'Koordinat',
-    'Lokasi Proyek',
+    'Visual dan Pelaporan',
     (p) =>
       p.tipeKoordinat === 'TITIK'
         ? p.latitude != null
@@ -62,16 +62,16 @@ const BAWAAN: Bawaan[] = [
           ? `${p.tipeKoordinat === 'GARIS' ? 'Garis' : 'Poligon'} · ${p.coordinates.length} titik`
           : null,
   ],
-  ['statusDed', 'DED', 'Kesiapan Teknis', kriteria('statusDed', 'tahunDed')],
-  ['statusDokumenLingkungan', 'Dokumen lingkungan', 'Kesiapan Teknis', kriteria('statusDokumenLingkungan', 'tahunDokumenLingkungan')],
-  ['statusLarap', 'LARAP', 'Kesiapan Teknis', kriteria('statusLarap', 'tahunLarap')],
-  ['statusStudiLayak', 'Studi kelayakan', 'Kesiapan Teknis', kriteria('statusStudiLayak', 'tahunStudiLayak')],
-  ['kewenangan', 'Kewenangan', 'Kesiapan Teknis', (p) => ({ PUSAT: 'Pusat', DAERAH: 'Daerah' })[p.kewenangan as string] ?? p.kewenangan],
-  ['kebutuhanTanah', 'Kebutuhan tanah', 'Kesiapan Teknis', (p) => (p.kebutuhanTanah ? 'Ada' : 'Tidak ada')],
+  ['statusDed', 'DED', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusDed', 'tahunDed')],
+  ['statusDokumenLingkungan', 'Dokumen lingkungan', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusDokumenLingkungan', 'tahunDokumenLingkungan')],
+  ['statusLarap', 'LARAP', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusLarap', 'tahunLarap')],
+  ['statusStudiLayak', 'Studi kelayakan', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusStudiLayak', 'tahunStudiLayak')],
+  ['kewenangan', 'Kewenangan', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', (p) => ({ PUSAT: 'Pusat', DAERAH: 'Daerah' })[p.kewenangan as string] ?? p.kewenangan],
+  ['kebutuhanTanah', 'Kebutuhan tanah', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', (p) => (p.kebutuhanTanah ? 'Ada' : 'Tidak ada')],
   [
     'kegiatanPrioritasId',
     'PN / PP / KP',
-    'Tagging',
+    'Tematik',
     (p) => {
       const kp = p.kegiatanPrioritas;
       return kp
@@ -79,19 +79,19 @@ const BAWAAN: Bawaan[] = [
         : null;
     },
   ],
-  ['indikatorSasaranProgramId', 'Indikator sasaran program', 'Tagging', (p) => p.indikatorSasaranProgram?.name],
-  ['indikatorSasaranKegiatanId', 'Indikator sasaran kegiatan', 'Tagging', (p) => p.indikatorSasaranKegiatan?.name],
-  ['tematikRenjaId', 'Tematik RENJA', 'Tagging', (p) => p.tematikRenja?.name],
-  ['pkpnId', 'PKPN', 'Tagging', (p) => p.pkpn?.name],
-  ['fkb', 'FKB', 'Tagging', (p) => tahunList(p.fkb)],
-  ['fkw', 'FKW', 'Tagging', (p) => tahunList(p.fkw)],
-  ['mpa', 'MPA', 'Tagging', (p) => tahunList(p.mpa)],
-  ['taggingDinamis', 'Tagging dinamis', 'Tagging', (p) => (p.taggingDinamis ?? []).join(', ')],
+  ['indikatorSasaranProgramId', 'Indikator sasaran program', 'Tematik', (p) => p.indikatorSasaranProgram?.name],
+  ['indikatorSasaranKegiatanId', 'Indikator sasaran kegiatan', 'Tematik', (p) => p.indikatorSasaranKegiatan?.name],
+  ['tematikRenjaId', 'Tematik RENJA', 'Tematik', (p) => p.tematikRenja?.name],
+  ['pkpnId', 'PKPN', 'Tematik', (p) => p.pkpn?.name],
+  ['fkb', 'FKB', 'Tematik', (p) => tahunList(p.fkb)],
+  ['fkw', 'FKW', 'Tematik', (p) => tahunList(p.fkw)],
+  ['mpa', 'MPA', 'Tematik', (p) => tahunList(p.mpa)],
+  ['taggingDinamis', 'Tagging dinamis', 'Tematik', (p) => (p.taggingDinamis ?? []).join(', ')],
   ['satkerBolehUbahPaket', 'Satker boleh membuat & mengubah paket', 'Pemaketan', (p) => yaTidak(p.satkerBolehUbahPaket)],
   ['saldoVolumeRo', 'Saldo volume RO', 'Pemaketan', (p) => (p.saldoVolumeRo == null ? null : angka(p.saldoVolumeRo))],
   ['saldoVolumeIro', 'Saldo volume IRO', 'Pemaketan', (p) => (p.saldoVolumeIro == null ? null : angka(p.saldoVolumeIro))],
-  ['catatanPembina', 'Catatan pembina', 'Dokumen dan Catatan', (p) => p.catatanPembina],
-  ['catatanSspsda', 'Catatan SSPSDA', 'Dokumen dan Catatan', (p) => p.catatanSspsda],
+  ['catatanPembina', 'Catatan pembina', 'Evaluasi Proyek', (p) => p.catatanPembina],
+  ['catatanSspsda', 'Catatan SSPSDA', 'Evaluasi Proyek', (p) => p.catatanSspsda],
 ];
 
 const teks = (v: unknown): string => {
@@ -143,6 +143,9 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
         for (const i of s.items)
           tab.set(i.key, { label: i.label, tab: t.label, options: new Map(i.options.map((o) => [o.value, o.label])) });
   }
+  // Pilihan yang ditambah sendiri di proyek ini.
+  for (const fv of p.formValues)
+    for (const o of pilihanTambahan(fv.rincian)) tab.get(fv.item.key)?.options.set(o.value, o.label);
   const isi = (key: string, bagian: string, kolom: string, nilai: unknown) => {
     const t = teks(nilai);
     if (t) hasil.set(key, { bagian, kolom, nilai: t });
@@ -159,7 +162,13 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
     const v = storedValue(fv);
     if (fv.item.fieldType === 'INDIKATOR') return teksIndikator(fv.item.indikator as KonfigIndikator | null, v);
     const opsi = tab.get(fv.item.key)?.options;
-    if (Array.isArray(v)) return v.map((x) => opsi?.get(String(x)) ?? String(x)).join(', ');
+    if (Array.isArray(v))
+      return v
+        .map((x) => {
+          const ket = fv.rincian?.[x]?.ket;
+          return `${opsi?.get(String(x)) ?? x}${ket ? ` (${ket})` : ''}`;
+        })
+        .join(', ');
     if (typeof v === 'boolean') return yaTidak(v);
     if (fv.option?.label) return fv.option.label;
     if (typeof v === 'string' && opsi?.has(v)) return opsi.get(v);
@@ -172,17 +181,21 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
   }
 
   // Dokumen (per berkas; kolom = label kolom upload).
-  const labelItemId = new Map<string, string>();
-  for (const fv of p.formValues) labelItemId.set(fv.itemId, fv.item.label);
-  const itemUpload = p.kegiatanId
-    ? await db.formItem.findMany({
-        where: { id: { in: p.dokumenPendukung.map((d: any) => d.formItemId).filter(Boolean) } },
-        select: { id: true, label: true },
-      })
-    : [];
-  for (const i of itemUpload) labelItemId.set(i.id, i.label);
-  for (const d of p.dokumenPendukung)
-    isi(`dok:${d.id}`, 'Dokumen', (d.formItemId && labelItemId.get(d.formItemId)) || 'Dokumen pendukung', d.fileName);
+  const itemDokumen = await db.formItem.findMany({
+    where: { id: { in: p.dokumenPendukung.map((d: any) => d.formItemId).filter(Boolean) } },
+    select: { id: true, key: true, label: true },
+  });
+  for (const d of p.dokumenPendukung) {
+    const item = itemDokumen.find((i) => i.id === d.formItemId);
+    // Dokumen milik satu pilihan centang, mis. "Sumber Usulan Proyek › Direktif Menteri PU".
+    const pilihan = item && d.barisId && tab.get(item.key)?.options.get(d.barisId);
+    isi(
+      `dok:${d.id}`,
+      'Dokumen',
+      item ? [item.label, pilihan].filter(Boolean).join(' › ') : 'Dokumen pendukung',
+      d.fileName,
+    );
+  }
 
   // Kode tagging paket -> label (mis. "PKPN: Giant Sea Wall").
   const kodeTagging = (fv: any): string[] =>

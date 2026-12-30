@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import api from "@/lib/api";
+import { namaBiasa } from "@/lib/form-item-width";
 
 /**
  * Sumber pilihan Dropdown/Checkbox di Form Proyek (FormItem.optionSource).
@@ -227,7 +228,7 @@ export function useSourceData(sources: (string | null | undefined)[], refreshTok
  * admin bisa ganti per template dari kanvas.
  */
 const TAHUN = { tahun: "Tahun" };
-export const SUB_LABEL_DEFAULTS: Record<string, Record<string, string>> = {
+const SUB_LABEL_DEFAULTS: Record<string, Record<string, string>> = {
   kegiatanPrioritasId: {
     pn: "Prioritas Nasional (PN)",
     pp: "Program Prioritas (PP)",
@@ -247,9 +248,19 @@ export const SUB_LABEL_DEFAULTS: Record<string, Record<string, string>> = {
   statusLarap: TAHUN,
 };
 
-export function subLabel(
-  item: { key: string; subLabels?: Record<string, string> | null },
-  part: string,
-) {
-  return item.subLabels?.[part] || SUB_LABEL_DEFAULTS[item.key]?.[part] || part;
+interface IsianBerlabel {
+  key: string;
+  label: string;
+  subLabels?: Record<string, string> | null;
+  tambahSendiri?: boolean;
+  lampiran?: boolean;
 }
+/** Teks kecil di dalam 1 isian yang bisa diganti admin: { bagian: teks bawaan }. */
+export const teksBagian = (item: IsianBerlabel): Record<string, string> => ({
+  ...SUB_LABEL_DEFAULTS[item.key],
+  ...(item.tambahSendiri && { tambah: `Tulis ${namaBiasa(item.label)} lain` }),
+  ...(item.lampiran && { keterangan: "Tulis keterangan", dokumen: "Unggah dokumen" }),
+});
+
+export const subLabel = (item: IsianBerlabel, part: string) =>
+  item.subLabels?.[part] || teksBagian(item)[part] || part;

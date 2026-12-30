@@ -16,19 +16,19 @@ const SALDO: Baku[] = [
   ['saldoVolumeIro', 'Saldo volume IRO', 'NUMBER'],
 ];
 const PAKET_PROYEK: Baku[] = [
-  ['daftarPaket', 'Daftar paket', 'TEXT'],
+  ['daftarPaket', 'Daftar paket', 'TEXT', { width: 'FULL' }],
 ];
 // Komponen, volume RO/IRO & sumber dana diisi per tahun di "Rincian per tahun".
 const PER_PAKET: Baku[] = [
   ['paketSatker', 'Satker', 'DROPDOWN'],
   ['paketName', 'Nama paket', 'TEXT'],
-  ['paketKategori', 'Kategori paket', 'DROPDOWN', { optionSource: 'kategoriProyek', required: true }],
-  ['paketRo', 'KRO / RO', 'DROPDOWN'],
-  ['paketIndikatorRo', 'Indikator RO', 'DROPDOWN'],
+  ['paketKategori', 'Kategori paket', 'DROPDOWN', { optionSource: 'kategoriProyek', required: true, width: 'FULL' }],
+  ['paketRo', 'KRO / RO', 'DROPDOWN', { width: 'FULL' }],
+  ['paketIndikatorRo', 'Indikator RO', 'DROPDOWN', { width: 'FULL' }],
   ['paketTahun', 'Tahun pelaksanaan', 'NUMBER'],
-  ['paketAlokasi', 'Rincian per tahun', 'NUMBER'],
+  ['paketAlokasi', 'Rincian per tahun', 'NUMBER', { width: 'FULL' }],
   ['paketLokasiRo', 'Lokasi RO', 'CHECKBOX'],
-  ['paketLokasi', 'Lokasi paket', 'TEXT'],
+  ['paketLokasi', 'Lokasi paket', 'TEXT', { width: 'FULL' }],
 ];
 // Tagging paket: pilihannya isian proyek, bukan master (lihat paket/tagging.ts).
 const TAGGING: Baku[] = [

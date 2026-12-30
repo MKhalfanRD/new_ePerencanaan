@@ -442,8 +442,10 @@ model TematikRenja {
 }
 
 model SumberUsulanProyek {
-  id   String @id @default(cuid())
-  name String @unique @db.VarChar(255)
+  id     String @id @default(cuid())
+  name   String @unique @db.VarChar(255)
+  // Urutan tampil di form (mengikuti Excel).
+  urutan Int    @default(0)
 
   @@map("sumber_usulan_proyek")
 }
@@ -541,18 +543,22 @@ enum FormFieldType {
   INDIKATOR
 }
 
-// Lebar tampilan field di grid form — nullable = ikut heuristik otomatis
-// per fieldType (lihat WIDE_FIELD_TYPES di frontend), diisi = admin
-// menimpa heuristik itu secara manual.
+// Lebar isian di satu baris form. null = ikut jenis isiannya (lihat
+// lebarItem() di frontend lib/form-item-width.ts).
 enum FormFieldWidth {
-  HALF
   FULL
+  HALF
+  THIRD
+  QUARTER
 }
 
 model FormTemplate {
   id         String   @id @default(cuid())
   kegiatanId String   @unique @db.VarChar(10)
   kegiatan   Kegiatan @relation(fields: [kegiatanId], references: [id])
+  // Nilai skor ditampilkan ke pengisi (form, detail, Pemeriksaan, export).
+  // false = semua nilai disembunyikan, bobot yang sudah diisi tetap tersimpan.
+  tampilSkor Boolean  @default(false)
 
   tabs FormTab[]
 
@@ -567,9 +573,9 @@ model FormTab {
   templateId String
   template   FormTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
 
-  // Slug tetap (identitas/dasar/lokasi/kesiapan/tematik/pemaketan/valuasi/
-  // kinerja/dokumen/evaluasi) — 10 tab tidak bisa ditambah/dihapus admin,
-  // cuma di-toggle aktif & diubah label/bobotnya.
+  // Tab bawaan: identitas/dasar/kesiapan/kinerja/tematik/pemaketan/valuasi/
+  // evaluasi/lokasi ("Visual dan Pelaporan"), bisa disembunyikan tapi tidak
+  // dihapus. Tab buatan admin berawalan "tab-".
   key      String  @db.VarChar(50)
   label    String  @db.VarChar(150)
   order    Int     @default(0) @db.SmallInt
@@ -578,8 +584,7 @@ model FormTab {
   // tab skoring (dasar/kesiapan/tematik/valuasi/kinerja). Tab evaluasi
   // read-only dihitung dari sini, bukan tab tersendiri yang berbobot.
   bobot    Float?
-  // Subjudul di bawah judul tab pada form "Buat Proyek" — admin-editable,
-  // null = pakai teks default (TAB_DEFAULT_DESCRIPTIONS di frontend).
+  // Keterangan di bawah judul tab pada form. null = tidak ada keterangan.
   description String? @db.Text
 
   sections FormSection[]
@@ -622,6 +627,9 @@ model FormItem {
   isActive  Boolean         @default(true)
   required  Boolean         @default(false)
   width     FormFieldWidth?
+  // Contoh/petunjuk isian: di dalam kotak yang masih kosong, atau di bawah
+  // nama isian untuk centang, unggah, dan tanggal.
+  petunjuk  String?
 
   // Dipakai kalau item TANPA opsi (mis. checkbox tunggal "Kewenangan
   // Pusat"): score item itu sendiri & bobotnya dalam tab.
@@ -656,6 +664,11 @@ model FormItem {
   // diisi di proyek saja), gabung: "JUMLAH"|"PROYEK", tanpaEksisting, turun}.
   // Lihat src/proyek/indikator.ts.
   indikator Json?
+  // Centang ber-pilihan: pengisi boleh menambah pilihan sendiri (berlaku di
+  // proyeknya saja) / tiap pilihan yang dicentang punya keterangan + dokumen.
+  // Isinya di ProyekFormValue.rincian & DokumenPendukung.barisId.
+  tambahSendiri Boolean @default(false)
+  lampiran      Boolean @default(false)
   // Override label bagian dalam field gabungan, mis. Tematik
   // {"pn": "...", "pp": "...", "kp": "..."} — null = label default.
   subLabels Json?
@@ -701,6 +714,9 @@ model ProyekFormValue {
   valueText   String?   @db.Text
   valueNumber Float?
   valueDate   DateTime?
+  // Centang ber-pilihan: {"<nilai pilihan>": {"nama", "ket"}}. Ada nama =
+  // pilihan yang ditambah sendiri di proyek ini (bukan dari master).
+  rincian     Json?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -989,6 +1005,8 @@ model DokumenPendukung {
   // penanda item itu "terisi".
   formItemId String?
   formItem   FormItem? @relation(fields: [formItemId], references: [id], onDelete: Cascade)
+  // Dokumen milik satu pilihan centang (nilai pilihannya), lihat FormItem.lampiran.
+  barisId    String?   @db.VarChar(255)
 
   fileName String @db.VarChar(255) // nama asli file
   filePath String @db.VarChar(500) // path relatif di disk (mis. "proyek/<id>/<uuid>.pdf")

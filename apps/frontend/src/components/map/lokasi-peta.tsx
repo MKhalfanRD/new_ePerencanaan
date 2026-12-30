@@ -34,7 +34,7 @@ export interface LokasiPetaValue {
 
 /**
  * Peta lokasi (cari tempat + titik/garis/poligon + daftar koordinat) —
- * dipakai dialog Lokasi Alokasi & tab Lokasi Proyek supaya keduanya sama
+ * dipakai dialog Lokasi Alokasi & tab Visual dan Pelaporan supaya keduanya sama
  * persis. Klik titik -> reverse geocode -> `onWilayahDetected`.
  */
 export function LokasiPeta({

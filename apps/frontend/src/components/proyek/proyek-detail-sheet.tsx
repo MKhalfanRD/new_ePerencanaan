@@ -179,7 +179,12 @@ export function ProyekDetailSheet({
       .then((r) => setTemplateTabs(r.data.tabs))
       .catch(() => setTemplateTabs(undefined));
   }, [open, kegiatanPaket]);
-  const tagging = useTaggingProyek(templateTabs, nilaiProyekTersimpan(proyek), kegiatanPaket);
+  const tagging = useTaggingProyek(
+    templateTabs,
+    nilaiProyekTersimpan(proyek),
+    kegiatanPaket,
+    fromFormValueRows(proyek.formValues),
+  );
   // Tagging yang dicentang 1 paket: [label kelompok, isi][] (kelompok kosong tidak ikut).
   const taggingPaket = (pk: Paket): [string, string][] => {
     const isian = fromFormValueRows(pk.formValues);
@@ -422,16 +427,18 @@ export function ProyekDetailSheet({
           {/* Info proyek (hi-fi HfDetailIsiTutup) — sisanya ada di Isi usulan. */}
           <div className="rounded-xl border bg-card p-4">
             <h3 className="mb-2.5 text-sm font-semibold">Info proyek</h3>
-            <div className="grid grid-cols-2 gap-3 text-[13.5px] sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 text-[13.5px] sm:grid-cols-3">
               <InfoStat label="Kode proyek" value={proyek.kodeProyek || "—"} valueClassName="font-mono text-[13px]" />
-              <InfoStat
-                label="Skor evaluasi"
-                value={
-                  proyek.skorEvaluasi != null
-                    ? `${(Number(proyek.skorEvaluasi) * 100).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / 100`
-                    : "Belum dievaluasi"
-                }
-              />
+              {proyek.kegiatan?.formTemplate?.tampilSkor && (
+                <InfoStat
+                  label="Skor evaluasi"
+                  value={
+                    proyek.skorEvaluasi != null
+                      ? `${(Number(proyek.skorEvaluasi) * 100).toLocaleString("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / 100`
+                      : "Belum dievaluasi"
+                  }
+                />
+              )}
               <InfoStat label="Diajukan oleh" value={proyek.createdBy.name} />
               <InfoStat label="Jumlah paket" value={String(paket.length)} />
             </div>
@@ -519,7 +526,7 @@ export function ProyekDetailSheet({
                             variant="outline"
                             className="shrink-0 max-w-40 truncate text-[10px]"
                           >
-                            {pk.satker.name}
+                            <span className="truncate">{pk.satker.name}</span>
                           </Badge>
                         )}
                         <span
@@ -754,8 +761,6 @@ export function ProyekDetailSheet({
         kegiatanId={kegiatanPaket}
         balaiId={proyek.balai?.id}
         satkerTerkunci={akunSatker}
-        tahunMin={proyek.periode?.startYear}
-        tahunMax={proyek.periode?.endYear}
         saldo={{
           volumeRo: proyek.saldoVolumeRo == null ? null : Number(proyek.saldoVolumeRo),
           volumeIro: proyek.saldoVolumeIro == null ? null : Number(proyek.saldoVolumeIro),

@@ -6,12 +6,33 @@ type ItemWithOptions = {
   key: string;
   options: { id: string; value: string }[];
 };
+/** Rincian centang ber-pilihan, per nilai pilihan: nama (pilihan yang
+ * ditambah sendiri di proyek itu) & keterangan pengisi. */
+export type Rincian = Record<string, { nama?: string; ket?: string }>;
 export type FormValueRow = {
   itemId: string;
   optionId?: string;
   valueText?: string;
   valueNumber?: number;
+  rincian?: Rincian;
 };
+
+/** Rincian kiriman: teks dipangkas, yang kosong dibuang. */
+export function rapikanRincian(r: unknown): Rincian | undefined {
+  const teks = (v: unknown, maks: number) => (typeof v === 'string' ? v.trim().slice(0, maks) : '');
+  const isi = Object.entries((r ?? {}) as Rincian).flatMap(([id, v]) => {
+    const nama = teks(v?.nama, 255);
+    const ket = teks(v?.ket, 1000);
+    return nama || ket ? [[id, { ...(nama && { nama }), ...(ket && { ket }) }] as const] : [];
+  });
+  return isi.length ? Object.fromEntries(isi) : undefined;
+}
+
+/** Pilihan yang ditambah sendiri di proyek, sebentuk dengan opsi field. */
+export const pilihanTambahan = (r: unknown): { value: string; label: string }[] =>
+  Object.entries((r ?? {}) as Rincian).flatMap(([value, x]) =>
+    x?.nama ? [{ value, label: x.nama }] : [],
+  );
 
 /**
  * Isian form dinamis (dicocokkan by FormItem.key) -> baris *_form_value.
@@ -33,8 +54,13 @@ export function toFormValueRows(
     // Checkbox multi-pilih (sumber master) -> array nilai, disimpan sebagai
     // JSON di valueText (1 baris per item, lihat storedValue()).
     if (Array.isArray(f.value)) {
-      if (f.value.length)
-        rows.push({ itemId: item.id, valueText: JSON.stringify(f.value) });
+      const rincian = rapikanRincian(f.rincian);
+      if (f.value.length || rincian)
+        rows.push({
+          itemId: item.id,
+          valueText: JSON.stringify(f.value),
+          ...(rincian && { rincian }),
+        });
       continue;
     }
     const option = item.options.find((o) => o.value === String(f.value));
@@ -101,5 +127,6 @@ export async function paketFormValueRows(
     },
     include: { options: { where: { isActive: true } } },
   });
-  return toFormValueRows(items, formValues);
+  // Rincian pilihan cuma ada di isian proyek.
+  return toFormValueRows(items, formValues.map((f) => ({ ...f, rincian: undefined })));
 }

@@ -1,24 +1,16 @@
 "use client";
 
 import { isValidElement, useEffect, useMemo, useState } from "react";
-import {
-  BarChart3,
-  ChevronDown,
-  ClipboardCheck,
-  Download,
-  FileText,
-  Layers,
-  ListChecks,
-  MapPin,
-  Tag,
-} from "lucide-react";
+import { ChevronDown, Download } from "lucide-react";
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { kondisiTerpenuhi } from "@/lib/form-condition";
 import { fmtSkor, fmtRupiahRingkas, ringkasPaket, ringkasPerKategori } from "@/lib/form-score";
 import { isiRasio } from "./kategori-paket";
+import { ikonTab } from "@/lib/form-item-width";
 import { rowsForItem, useSourceData } from "@/lib/option-sources";
 import { angkaIndikator, hitungIndikator, indikatorTampil } from "@/lib/indikator";
+import { centangBanyak } from "@/components/master/field-control";
 import type { Proyek } from "@/types";
 import type { FormItemNode, FormTabNode } from "./proyek-form-dialog";
 import { fromFormValueRows, ringkasPaketServer } from "./paket-template";
@@ -36,19 +28,6 @@ export type IsiBaris = { tab: string; kolom: string; isi: string; jenis: "bawaan
 type Rincian = { key?: string; label?: string; dapat: number; bobot: number };
 type Nilai = React.ReactNode | null | undefined;
 const LEWATI = Symbol("lewati"); // kolom yang memang tidak dirender di form
-
-const IKON: Record<string, typeof MapPin> = {
-  identitas: MapPin,
-  dasar: FileText,
-  lokasi: MapPin,
-  kesiapan: ListChecks,
-  pemaketan: Layers,
-  tematik: Tag,
-  valuasi: BarChart3,
-  kinerja: ClipboardCheck,
-  dokumen: FileText,
-  evaluasi: BarChart3,
-};
 
 const STATUS_KRITERIA: Record<string, string> = {
   RENCANA: "Rencana",
@@ -111,6 +90,7 @@ export function IsiUsulan({
   onIsi?: (baris: IsiBaris[]) => void;
 }) {
   const [tabs, setTabs] = useState<FormTabNode[] | null>(null);
+  const [tampilSkor, setTampilSkor] = useState(false);
   const [skor, setSkor] = useState<{ skorEvaluasi: number | null; rincian: Rincian[] } | null>(null);
   const [buka, setBuka] = useState<Set<string>>(new Set());
 
@@ -118,15 +98,19 @@ export function IsiUsulan({
     if (!kegiatanId) return;
     api
       .get(`/master/form-template/${kegiatanId}?activeOnly=true`)
-      .then((r) => setTabs(r.data.tabs ?? []))
+      .then((r) => {
+        setTabs(r.data.tabs ?? []);
+        setTampilSkor(!!r.data.tampilSkor);
+      })
       .catch(() => setTabs([]));
   }, [kegiatanId]);
   useEffect(() => {
+    if (!tampilSkor) return;
     api
       .get(`/proyek/${proyek.id}/skor`)
       .then((r) => setSkor(r.data))
       .catch(() => setSkor(null));
-  }, [proyek.id, proyek.updatedAt]);
+  }, [proyek.id, proyek.updatedAt, tampilSkor]);
 
   const isian = useMemo(() => fromFormValueRows(proyek.formValues), [proyek.formValues]);
   const paket = useMemo(() => proyek.paket ?? [], [proyek.paket]);
@@ -144,6 +128,10 @@ export function IsiUsulan({
   const nilaiBawaan = (item: FormItemNode): Nilai | typeof LEWATI | undefined => {
     const p = proyek;
     switch (item.key) {
+      case "kegiatanId": return p.kegiatan ? `${p.kegiatan.code} · ${p.kegiatan.name}` : null;
+      case "skorEvaluasi":
+        if (!tampilSkor) return item.petunjuk ?? "Menyusul";
+        return skor?.skorEvaluasi != null ? <><b>{fmtSkor(Number(skor.skorEvaluasi) * 100)}</b> / 100</> : null;
       case "balaiId": return p.balai?.name;
       case "periodeId": return p.periode?.label;
       case "projectName": return p.projectName;
@@ -248,13 +236,28 @@ export function IsiUsulan({
     const v = isian[item.key];
     const rows = rowsForItem(item, sourceData, mentah, kegiatanId);
     const label = (x: unknown) =>
+      v?.rincian?.[String(x)]?.nama ??
       rows?.find((r) => r.value === String(x))?.label ??
       item.options.find((o) => o.value === String(x))?.label ??
       String(x);
     if (item.fieldType === "CHECKBOX") {
-      if (item.optionSource || item.options.length) {
-        const arr = Array.isArray(v?.value) ? v!.value : v?.value != null ? [v.value] : [];
-        return arr.length ? (arr as unknown[]).map(label).join(", ") : null;
+      if (centangBanyak(item)) {
+        const arr = (Array.isArray(v?.value) ? v!.value : v?.value != null ? [v.value] : []) as unknown[];
+        if (!arr.length) return null;
+        if (!item.lampiran && !item.tambahSendiri) return arr.map(label).join(", ");
+        // Satu baris per pilihan: nama · keterangan · dokumen ("\n" = pemisah di file).
+        return arr.map((x) => {
+          const ket = v?.rincian?.[String(x)]?.ket;
+          const d = dokumen.find((y) => y.formItemId === item.id && y.barisId === String(x));
+          return (
+            <div key={String(x)}>
+              {label(x)}
+              {ket && <span className="text-muted-foreground"> · {ket}</span>}
+              {d && <> · <Berkas d={d} /></>}
+              {"\n"}
+            </div>
+          );
+        });
       }
       return v?.value ? "Ya" : "Tidak";
     }
@@ -284,8 +287,6 @@ export function IsiUsulan({
   };
   const barisTab = (tab: FormTabNode): Baris[] => {
     const out: Baris[] = [];
-    if (tab.key === "identitas" && proyek.kegiatan)
-      out.push({ id: "kegiatan", label: "Kegiatan", kolom: "Kegiatan", jenis: "bawaan", nilai: `${proyek.kegiatan.code} · ${proyek.kegiatan.name}` });
     if (tab.key === "valuasi") {
       for (const { kategori: k, ringkas: r } of perKategori.filter((x) => x.kategori.jenis === "UTAMA"))
         out.push({
@@ -331,21 +332,13 @@ export function IsiUsulan({
             jenis: tambahan ? "tambahan" : "bawaan",
             isiPenuh: item.key === "daftarPaket" ? `${paket.length} paket · ${rupiahPenuh(ringkas.A)}` : undefined,
           });
+          if (item.key === "skorEvaluasi" && tampilSkor)
+            for (const r of skor?.rincian.filter((r) => r.bobot > 0) ?? [])
+              out.push({ id: `r-${r.key}`, anak: true, label: r.label ?? r.key, kolom: `Skor ${r.label ?? r.key}`, jenis: "otomatis", nilai: `${fmtSkor(r.dapat)} / ${fmtSkor(r.bobot)}` });
         }
         s.items.filter((c) => c.conditionItemId === item.key).forEach((c) => pohon(c, true));
       };
       s.items.filter((i) => !i.conditionItemId || !keys.has(i.conditionItemId)).forEach((i) => pohon(i, false));
-    }
-    if (tab.key === "evaluasi" && skor) {
-      out.push({
-        id: "total",
-        label: "Skor total",
-        kolom: "Skor total",
-        jenis: "otomatis",
-        nilai: skor.skorEvaluasi != null ? <><b>{fmtSkor(Number(skor.skorEvaluasi) * 100)}</b> / 100</> : null,
-      });
-      for (const r of skor.rincian.filter((r) => r.bobot > 0))
-        out.push({ id: `r-${r.key}`, label: r.label ?? r.key, kolom: `Skor ${r.label ?? r.key}`, jenis: "otomatis", nilai: `${fmtSkor(r.dapat)} / ${fmtSkor(r.bobot)}` });
     }
     return out;
   };
@@ -374,7 +367,7 @@ export function IsiUsulan({
   const data = tabs.map((t) => ({ tab: t, baris: barisTab(t) }));
   const ringkasan = (t: FormTabNode, baris: Baris[]) => {
     if (t.key === "pemaketan") return `${paket.length} paket · ${fmtRupiahRingkas(ringkas.A)}`;
-    if (t.key === "evaluasi")
+    if (tampilSkor && t.key === "evaluasi")
       return skor?.skorEvaluasi != null ? `Skor ${fmtSkor(Number(skor.skorEvaluasi) * 100)} / 100` : "Belum dievaluasi";
     const kosong = baris.filter((b) => b.nilai == null || b.nilai === "").length;
     return `${baris.length} kolom${kosong ? ` · ${kosong} belum diisi` : ""}`;
@@ -395,7 +388,7 @@ export function IsiUsulan({
       </div>
       {data.map(({ tab, baris }) => {
         const o = buka.has(tab.key);
-        const Ikon = IKON[tab.key] ?? FileText;
+        const Ikon = ikonTab(tab.key);
         return (
           <div key={tab.id} className={cn("overflow-hidden rounded-xl border bg-card", o && "shadow-sm")}>
             <button

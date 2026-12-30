@@ -31,12 +31,8 @@ export class CreateProyekDto {
   @IsString()
   kegiatanId: string;
 
-  @ApiProperty({ example: 1 })
-  @IsInt()
-  periodeId: number;
-
-  // kodeProyek sengaja tidak ada di sini — digenerate otomatis di service
-  // (lihat src/common/kode-generator.ts), bukan input manual.
+  // kodeProyek & periodeId sengaja tidak ada di sini — diisi otomatis di
+  // service (lihat src/common/kode-generator.ts & ./periode.ts).
 
   @ApiProperty({ example: 'Pembangunan Sumur Air Tanah' })
   @IsString()

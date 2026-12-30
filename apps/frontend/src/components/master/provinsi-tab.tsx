@@ -4,7 +4,7 @@ import { FlatMasterTable, useFlatMaster } from "./tagging-renja-tab";
 
 /**
  * Master Provinsi (tabel wilayah_provinces) — dipakai Lokasi RO per paket
- * di tab Pemaketan & dropdown wilayah Lokasi Proyek. Provinsi yang masih
+ * di tab Pemaketan & dropdown wilayah lokasi proyek. Provinsi yang masih
  * punya kabupaten/kota tidak bisa dihapus (ditolak backend).
  */
 export function ProvinsiTab() {

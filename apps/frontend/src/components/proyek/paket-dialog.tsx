@@ -34,7 +34,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { FieldControl } from "@/components/master/field-control";
+import { FieldControl, PetunjukBawah } from "@/components/master/field-control";
+import { GRID_FORM, kelasLebar, petunjukPilih } from "@/lib/form-item-width";
 import { LokasiPeta } from "@/components/map/lokasi-peta";
 import { CascadingWilayah } from "@/components/map/cascading-wilayah";
 import { rowsForItem, useSourceData } from "@/lib/option-sources";
@@ -46,7 +47,7 @@ import { InputSatuan } from "./tabel-indikator";
 import { formatRupiah } from "@/lib/format-rupiah";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api";
-import type { Komponen, RO } from "@/types";
+import type { Komponen, Periode, RO } from "@/types";
 import type { FormItemNode } from "./proyek-form-dialog";
 import {
   BarSaldo,
@@ -170,8 +171,6 @@ const ikonKartu = (s: PaketSection) => {
     return Target;
   return Package;
 };
-// Field inti yang memakan satu baris penuh.
-const LEBAR = new Set(["paketKategori", "paketRo", "paketIndikatorRo", "paketAlokasi", "paketLokasi", "paketLokasiRo", ...KEY_TAGGING]);
 function JenisBadge({ jenis }: { jenis?: string }) {
   const pendukung = jenis === "PENDUKUNG";
   return (
@@ -208,8 +207,6 @@ export function PaketDialog({
   kegiatanId,
   balaiId,
   satkerTerkunci,
-  tahunMin,
-  tahunMax,
   saldo,
   paketLain,
   proyekId,
@@ -229,8 +226,6 @@ export function PaketDialog({
   balaiId?: number | null;
   /** Akun Satker: satker paket otomatis & terkunci. */
   satkerTerkunci?: string | null;
-  tahunMin?: number;
-  tahunMax?: number;
   saldo: SaldoProyek;
   /** Ringkasan paket lain di proyek ini (utk sisa saldo volume). */
   paketLain: PaketRingkas[];
@@ -252,6 +247,7 @@ export function PaketDialog({
   const [komponenList, setKomponenList] = useState<Komponen[]>([]);
   const [satkerList, setSatkerList] = useState<{ id: string; name: string }[]>([]);
   const [provinsiList, setProvinsiList] = useState<{ id: string; name: string }[]>([]);
+  const [periodeList, setPeriodeList] = useState<Periode[]>([]);
   const [kroId, setKroId] = useState("");
   const [roSearch, setRoSearch] = useState("");
   const [provSearch, setProvSearch] = useState("");
@@ -261,11 +257,17 @@ export function PaketDialog({
 
   useEffect(() => {
     if (!open) return;
-    Promise.all([api.get("/master/ro"), api.get("/master/komponen"), api.get("/master/provinsi")])
-      .then(([r, k, pv]) => {
+    Promise.all([
+      api.get("/master/ro"),
+      api.get("/master/komponen"),
+      api.get("/master/provinsi"),
+      api.get("/master/periodes"),
+    ])
+      .then(([r, k, pv, pr]) => {
         setRoList(r.data);
         setKomponenList(k.data);
         setProvinsiList(pv.data);
+        setPeriodeList(pr.data);
       })
       .catch(() => toast.error("Gagal memuat data master paket"));
   }, [open]);
@@ -312,11 +314,12 @@ export function PaketDialog({
   const komponenRo = komponenList.filter((k) => k.roId === p.roId);
   const iroPilihan = ro?.indikatorRO ?? [];
   const satuanIroList = iroPilihan.find((o) => o.id === p.indikatorRoId)?.satuanList ?? [];
+  // Tahun semua periode: periode proyek yang mengikuti tahun paket (lib/periode.ts).
   const tahunList = useMemo(() => {
-    const awal = tahunMin ?? new Date().getFullYear();
-    const akhir = tahunMax ?? awal + 4;
-    return Array.from({ length: Math.max(1, akhir - awal + 1) }, (_, i) => awal + i);
-  }, [tahunMin, tahunMax]);
+    const awal = periodeList.length ? Math.min(...periodeList.map((x) => x.startYear)) : new Date().getFullYear();
+    const akhir = periodeList.length ? Math.max(...periodeList.map((x) => x.endYear)) : awal + 4;
+    return Array.from({ length: akhir - awal + 1 }, (_, i) => awal + i);
+  }, [periodeList]);
   const rentang =
     p.tahunMulai && p.tahunSelesai && p.tahunMulai <= p.tahunSelesai
       ? Array.from({ length: p.tahunSelesai - p.tahunMulai + 1 }, (_, i) => p.tahunMulai! + i)
@@ -404,9 +407,9 @@ export function PaketDialog({
   };
   const ASAL_TAGGING: Record<string, string> = {
     paketTagMasalah: "Pokok permasalahan proyek",
-    paketTagDokumen: "Dokumen di Kesiapan Teknis proyek",
-    paketTagDasar: "Dasar Pelaksanaan proyek",
-    paketTagTematik: "Tematik (tagging) proyek",
+    paketTagDokumen: "Dokumen di tab Riwayat Pekerjaan dan Kesiapan Pekerjaan",
+    paketTagDasar: "Tab Dasar Pelaksanaan di proyek",
+    paketTagTematik: "Tab Tematik di proyek",
   };
   const renderTagging = (item: FormItemNode) => {
     const pilihan = tagging[item.key] ?? [];
@@ -461,12 +464,12 @@ export function PaketDialog({
       <>
         <PaketLabel item={item} htmlFor="paket-satker" />
         <Select
-          value={p.satkerId || NONE}
+          value={p.satkerId || ""}
           disabled={!!satkerTerkunci}
           onValueChange={(v) => set({ satkerId: v === NONE ? undefined : v })}
         >
           <SelectTrigger id="paket-satker" className="h-9 w-full text-xs">
-            <SelectValue placeholder="Pilih satker" />
+            <SelectValue placeholder={petunjukPilih(item)} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={NONE}>— Belum dipilih —</SelectItem>
@@ -488,7 +491,7 @@ export function PaketDialog({
         <Input
           id="paket-nama"
           className="h-9 text-xs"
-          placeholder="Contoh: Pembangunan Bendungan A Paket I"
+          placeholder={item.petunjuk ?? undefined}
           value={p.name}
           onChange={(e) => set({ name: e.target.value })}
         />
@@ -502,7 +505,7 @@ export function PaketDialog({
             id="paket-kategori"
             className="h-9 w-full min-w-0 text-xs *:data-[slot=select-value]:truncate"
           >
-            <SelectValue placeholder="Pilih kategori" />
+            <SelectValue placeholder={petunjukPilih(item)} />
           </SelectTrigger>
           <SelectContent>
             {kategoriList.map((k) => (
@@ -1036,20 +1039,15 @@ export function PaketDialog({
                     {ok ? "✓ Lengkap" : "Belum lengkap"}
                   </span>
                 </div>
-                <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2">
+                <div className={cn(GRID_FORM, "gap-4 p-4")}>
                   {s.items.map((item) =>
                     R[item.key] ? (
-                      <div
-                        key={item.id}
-                        className={cn(
-                          "min-w-0 space-y-1.5",
-                          (LEBAR.has(item.key) || item.width === "FULL") && "sm:col-span-2",
-                        )}
-                      >
+                      <div key={item.id} className={cn("min-w-0 space-y-1.5", kelasLebar(item))}>
                         {R[item.key](item)}
+                        <PetunjukBawah item={item} />
                       </div>
                     ) : item.fieldType === "UPLOAD" ? null : (
-                      <div key={item.id} className={cn(item.width === "FULL" && "sm:col-span-2")}>
+                      <div key={item.id} className={cn("min-w-0 space-y-1.5", kelasLebar(item))}>
                         <FieldControl
                           mode="fill"
                           item={item}
@@ -1065,6 +1063,7 @@ export function PaketDialog({
                           }
                           sourceRows={rowsForItem(item, sourceData, nilaiDiPaket, kegiatanId)}
                         />
+                        <PetunjukBawah item={item} />
                       </div>
                     ),
                   )}

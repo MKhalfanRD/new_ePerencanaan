@@ -9,6 +9,7 @@ import { cekSaldoKegiatan } from '../saldo-kegiatan/saldo';
 import { cekBolehUbah } from '../proyek/alur-status';
 import { SUMBER } from '../saldo-kegiatan/saldo';
 import { RealisasiDto } from './dto/realisasi.dto';
+import { selaraskanPeriode } from '../proyek/periode';
 import { catatRiwayat, potretProyek } from '../proyek/riwayat';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
@@ -21,7 +22,7 @@ import {
 import { paketFormValueRows } from '../common/form-value-rows';
 import { paketRingkasDb } from '../proyek/form-skor';
 import { cekIndikatorPaket } from '../proyek/indikator';
-import { cekTaggingPaket, fieldTagging, isianTersimpan, nilaiProyek } from './tagging';
+import { cekTaggingPaket, denganTambahan, fieldTagging, isianTersimpan, nilaiProyek } from './tagging';
 import {
   cekAksesPaket,
   cekIsianPaket,
@@ -117,7 +118,14 @@ export class PaketService {
       tx.proyekFormValue.findMany({ where: { proyekId: proyek.id }, include }),
       paketId ? tx.paketFormValue.findMany({ where: { paketId }, include }) : [],
     ]);
-    await cekTaggingPaket(tx, fields, nilaiProyek(proyek, isianTersimpan(isian)), paket, isianTersimpan(lama));
+    const tersimpan = isianTersimpan(isian);
+    await cekTaggingPaket(
+      tx,
+      denganTambahan(fields, tersimpan),
+      nilaiProyek(proyek, tersimpan),
+      paket,
+      isianTersimpan(lama),
+    );
   }
 
   async create(dto: CreatePaketDto, user?: any) {
@@ -161,7 +169,7 @@ export class PaketService {
       const kodePaket = await generateKodePaket(tx, kodeProyek);
       const formValues = await paketFormValueRows(tx, dto.roId, dto.formValues);
 
-      return tx.paket.create({
+      const paket = await tx.paket.create({
         data: {
           proyekId: dto.proyekId,
           kodePaket,
@@ -171,6 +179,8 @@ export class PaketService {
         },
         include: paketDetailInclude,
       });
+      await selaraskanPeriode(tx, dto.proyekId);
+      return paket;
     });
 
     await this.invalidateProyek(dto.proyekId);
@@ -251,12 +261,14 @@ export class PaketService {
               deleteMany: {},
               create: await paketFormValueRows(tx, isian.roId, dto.formValues),
             };
-      return tx.paket.update({
+      const hasil = await tx.paket.update({
         where: { id },
         // kodePaket sengaja tidak diikutkan — dibuat sekali saat create.
         data: { formValues, ...kolomPaket(isian) },
         include: paketDetailInclude,
       });
+      await selaraskanPeriode(tx, paket.proyekId);
+      return hasil;
     });
 
     await this.invalidateProyek(paket.proyekId);
@@ -332,9 +344,9 @@ export class PaketService {
     cekBolehUbah(paket.proyek.status);
     const sebelum = await potretProyek(this.prisma, paket.proyekId);
     // Soft delete, konsisten dengan Proyek.deletedAt
-    await this.prisma.paket.update({
-      where: { id },
-      data: { deletedAt: new Date() },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.paket.update({ where: { id }, data: { deletedAt: new Date() } });
+      await selaraskanPeriode(tx, paket.proyekId);
     });
     await this.invalidateProyek(paket.proyekId);
     await catatRiwayat(this.prisma, { proyekId: paket.proyekId, userId: user?.userId, aksi: `Hapus paket ${paket.name}`, sebelum });

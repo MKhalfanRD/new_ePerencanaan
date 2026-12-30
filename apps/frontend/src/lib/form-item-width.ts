@@ -1,103 +1,81 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  Calculator,
+  ClipboardCheck,
+  FileText,
+  Gauge,
+  Layers,
+  ListChecks,
   MapPin,
   ScrollText,
-  FileText,
   Tags,
-  ClipboardCheck,
 } from "lucide-react";
 
-// Heuristik lebar field form dinamis, dipakai admin canvas (form-proyek-tab)
-// dan form user asli (proyek-form-dialog) supaya keduanya selalu sinkron.
-const WIDE_FIELD_TYPES = new Set(["FIELDBOX", "UPLOAD", "CHECKBOX"]);
+// Tata letak isian, dipakai form pengisi, dialog paket, dan kanvas Master
+// Data › Form Proyek supaya ketiganya selalu sama.
 
-// Slug tab tetap (form_tab.key) — satu-satunya sumber grid/icon/deskripsi
-// default tab, dipakai admin canvas (form-proyek-tab) & form user asli
-// (proyek-form-dialog) supaya keduanya selalu sinkron secara visual.
-export type TabKey =
-  | "identitas"
-  | "dasar"
-  | "lokasi"
-  | "kesiapan"
-  | "tematik"
-  | "pemaketan"
-  | "valuasi"
-  | "kinerja"
-  | "dokumen"
-  | "evaluasi";
+/** Lebar isian (form_item.width) dalam satu baris form. */
+export const LEBAR_ISIAN = {
+  FULL: { label: "Penuh", kelas: "col-span-full" },
+  HALF: { label: "Setengah", kelas: "sm:col-span-6" },
+  THIRD: { label: "Sepertiga", kelas: "sm:col-span-4" },
+  QUARTER: { label: "Seperempat", kelas: "sm:col-span-6 md:col-span-3" },
+} as const;
+export type LebarIsian = keyof typeof LEBAR_ISIAN;
+export const GRID_FORM = "grid grid-cols-1 gap-3 sm:grid-cols-12";
 
-// Grid item generik per tab (di luar field "baku" yang punya renderer sendiri).
-export const TAB_GRID_CLASS: Partial<Record<TabKey, string>> = {
-  identitas: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-  dasar: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-  lokasi: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-  kesiapan: "grid grid-cols-2 md:grid-cols-4 gap-3",
-  tematik: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-  valuasi: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-  kinerja: "grid grid-cols-1 gap-3",
-  dokumen: "grid grid-cols-1 gap-3",
-};
+const TIPE_PENUH = new Set(["FIELDBOX", "UPLOAD", "CHECKBOX"]);
 
-// Wrapper grid field "Kegiatan" (bukan FormItem, posisinya tetap di kedua form).
-export const KEGIATAN_GRID_CLASS = "grid grid-cols-2 gap-5";
+/** Belum diatur admin: isian panjang selebar penuh, lainnya setengah. */
+export const lebarIsian = (item: { fieldType: string; width?: LebarIsian | null }): LebarIsian =>
+  item.width ?? (TIPE_PENUH.has(item.fieldType) ? "FULL" : "HALF");
+export const kelasLebar = (item: { fieldType: string; width?: LebarIsian | null }) =>
+  LEBAR_ISIAN[lebarIsian(item)].kelas;
 
-export const TAB_ICONS: Record<TabKey, LucideIcon> = {
-  identitas: MapPin,
-  dasar: ScrollText,
-  lokasi: MapPin,
-  kesiapan: FileText,
-  tematik: Tags,
-  pemaketan: Tags,
-  valuasi: ClipboardCheck,
-  kinerja: ClipboardCheck,
-  dokumen: FileText,
-  evaluasi: ClipboardCheck,
-};
+/** Nama isian di dalam kalimat: "Sumber Usulan Proyek" -> "sumber usulan" (singkatan seperti PKPN tetap). */
+export const namaBiasa = (label: string) =>
+  label
+    .replace(/\s+proyek$/i, "")
+    .replace(/\S+/g, (w) => (w.length > 1 && w === w.toUpperCase() ? w : w.toLowerCase()));
 
-// Subjudul default tab di form "Buat Proyek" — dipakai kalau admin belum
-// isi FormTab.description di master.
-export const TAB_DEFAULT_DESCRIPTIONS: Record<TabKey, string> = {
-  identitas: "Informasi dasar mengenai proyek dan unit pelaksana",
-  dasar: "Sumber usulan dan justifikasi proyek",
-  lokasi: "Provinsi, kabupaten/kota, dan titik lokasi proyek di peta",
-  kesiapan: "Kesiapan dokumen teknis proyek",
-  tematik: "RPJMN, RENSTRA, RENJA, PKPN, dan tagging lainnya",
-  pemaketan: "Paket pekerjaan proyek ini",
-  valuasi: "Rasio anggaran, output, dan outcome per kategori paket. Dihitung otomatis dari Pemaketan",
-  kinerja: "Kondisi eksisting, pengembangan dari paket, dan totalnya",
-  dokumen: "Dokumen pendukung dan catatan pembina/SSPSDA",
-  evaluasi: "Skor dihitung otomatis dari isian tab yang dinilai",
-};
+/** Teks kotak pilihan yang masih kosong. */
+export const petunjukPilih = (item: { label: string; petunjuk?: string | null }) =>
+  item.petunjuk ?? `Pilih ${namaBiasa(item.label)}`;
 
-export const WIDTH_LABEL: Record<string, string> = {
-  AUTO: "Otomatis",
-  HALF: "Setengah",
-  FULL: "Penuh",
-};
-
-// Field inti Pemaketan yang isinya lebar (tabel/peta/baris ganda).
-const KEY_LEBAR = new Set([
+// Isian bawaan yang bentuknya bukan satu kotak (peta, tabel, pilihan bertingkat).
+const BUKAN_KOTAK = new Set([
+  "provinceId",
+  "latitude",
+  "statusStudiLayak",
+  "statusDed",
+  "statusDokumenLingkungan",
+  "statusLarap",
+  "kewenangan",
+  "kebutuhanTanah",
+  "kegiatanPrioritasId",
+  "indikatorSasaranProgramId",
+  "indikatorSasaranKegiatanId",
+  "dokumenPendukung",
+  "daftarPaket",
   "paketRo",
-  "paketLokasiRo",
   "paketIndikatorRo",
+  "paketTahun",
   "paketAlokasi",
   "paketLokasi",
-  "daftarPaket",
 ]);
+/** Petunjuk tampil di bawah isian ini; isian lain di dalam kotaknya selama kosong. */
+export const petunjukDiBawah = (item: { key: string; fieldType: string }) =>
+  BUKAN_KOTAK.has(item.key) || item.fieldType === "CHECKBOX" || item.fieldType === "DATE";
 
-export interface WidthAwareItem {
-  key?: string;
-  fieldType: string;
-  thresholdValue?: number | null;
-  width?: "HALF" | "FULL" | null;
-}
-
-export function isItemWide(item: WidthAwareItem): boolean {
-  return item.width === "FULL"
-    ? true
-    : item.width === "HALF"
-      ? false
-      : WIDE_FIELD_TYPES.has(item.fieldType) ||
-        item.thresholdValue != null ||
-        KEY_LEBAR.has(item.key ?? "");
-}
+const IKON_TAB: Record<string, LucideIcon> = {
+  dasar: ScrollText,
+  kesiapan: ListChecks,
+  kinerja: Gauge,
+  tematik: Tags,
+  pemaketan: Layers,
+  valuasi: Calculator,
+  evaluasi: ClipboardCheck,
+  lokasi: MapPin,
+};
+/** Ikon tab, sama di form pengisi dan detail proyek. */
+export const ikonTab = (key: string) => IKON_TAB[key] ?? FileText;

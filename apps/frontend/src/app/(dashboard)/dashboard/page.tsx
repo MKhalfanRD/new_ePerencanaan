@@ -599,7 +599,7 @@ export default function DashboardPage() {
             {r && <PetaMini lokasi={r.lokasi} />}
             {r && r.lokasi.length === 0 && (
               <p className="absolute inset-x-4 top-1/2 z-[500] -translate-y-1/2 rounded-lg bg-card/90 px-3 py-2 text-center text-xs text-muted-foreground shadow-sm">
-                Belum ada proyek yang punya titik lokasi. Isi di tab Lokasi Proyek.
+                Belum ada proyek yang punya titik lokasi. Isi di tab Visual dan Pelaporan.
               </p>
             )}
           </div>

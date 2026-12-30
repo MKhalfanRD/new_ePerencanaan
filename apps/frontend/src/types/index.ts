@@ -47,6 +47,9 @@ export interface PrioritasNasional {
 /** Isian 1 FormItem (Form Proyek, Master Data) pada sebuah Proyek —
  * dicocokkan ke item/opsi lewat FormItem.key, lihat form-proyek-tab.tsx &
  * form-skor.ts di backend. */
+/** Per nilai pilihan centang: nama (pilihan tambahan sendiri) & keterangan. */
+export type RincianPilihan = Record<string, { nama?: string; ket?: string }>;
+
 export interface ProyekFormValue {
   id: string;
   itemId: string;
@@ -55,6 +58,7 @@ export interface ProyekFormValue {
   option?: { value: string; label: string } | null;
   valueText?: string | null;
   valueNumber?: number | null;
+  rincian?: RincianPilihan | null;
 }
 
 export interface Balai {
@@ -224,8 +228,10 @@ export interface DokumenPendukung {
   size: number;
   createdAt: string;
   // Diisi kalau dokumen ini adalah jawaban field UPLOAD di form dinamis
-  // (bukan dokumen umum tab "Dokumen & Catatan").
+  // (bukan dokumen umum tab "Visual dan Pelaporan").
   formItemId?: string | null;
+  // Dokumen milik satu pilihan centang (nilai pilihannya).
+  barisId?: string | null;
 }
 
 export interface Proyek {
@@ -243,7 +249,9 @@ export interface Proyek {
   /** Kegiatan proyek — dikunci setelah dibuat; semua paket wajib RO kegiatan ini.
    * null hanya untuk data lama yang belum bisa ditentukan. */
   kegiatanId?: string | null;
-  kegiatan?: RO["kro"]["kegiatan"] | null;
+  kegiatan?:
+    | (RO["kro"]["kegiatan"] & { formTemplate?: { tampilSkor: boolean } | null })
+    | null;
   periode: Periode;
   kebutuhanTanah: boolean;
   wilayahSungaiId?: string;
@@ -266,7 +274,7 @@ export interface Proyek {
   sumberUsulanLainnya?: string;
   justifikasiProyek?: string;
 
-  // === Kriteria Teknis === StudiLayak/DED/LARAP — angka tahun polos sesuai DB.xlsx
+  // === Riwayat & kesiapan pekerjaan === StudiLayak/DED/LARAP — angka tahun polos sesuai DB.xlsx
   tahunStudiLayak?: number;
   statusStudiLayak?: StatusKriteriaTeknis;
   tahunDed?: number;
@@ -303,7 +311,7 @@ export interface Proyek {
   mpa: number[];
   taggingDinamis: string[];
 
-  // === Dokumen & Catatan ===
+  // === Dokumen pendukung & catatan ===
   dokumenPendukung?: DokumenPendukung[];
   catatanPembina?: string;
   catatanSspsda?: string;

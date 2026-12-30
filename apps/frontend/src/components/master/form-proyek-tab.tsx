@@ -12,6 +12,7 @@ import {
   X,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,9 @@ import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -46,22 +49,25 @@ import { cn } from "@/lib/utils";
 import api from "@/lib/api";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  isItemWide,
-  WIDTH_LABEL,
-  TAB_DEFAULT_DESCRIPTIONS,
+  GRID_FORM,
+  LEBAR_ISIAN,
+  kelasLebar,
+  lebarIsian,
+  petunjukDiBawah,
+  petunjukPilih,
 } from "@/lib/form-item-width";
-import type { TabKey } from "@/lib/form-item-width";
 import {
   ProyekFormDialog,
   BAKU_ITEM_KEYS,
   ALWAYS_REQUIRED_BAKU_KEYS,
+  hanyaTampil,
   type ProyekFormAdminHandlers,
   type FormItemNode,
   type FormTabNode,
 } from "@/components/proyek/proyek-form-dialog";
 import {
   OPTION_SOURCES,
-  SUB_LABEL_DEFAULTS,
+  teksBagian,
   sourceRowsFor,
   sumberField,
   SOURCE_OF_BAKU,
@@ -69,6 +75,7 @@ import {
   useSourceData,
 } from "@/lib/option-sources";
 import { SOURCE_EDITORS } from "@/lib/option-source-editors";
+import { centangBanyak } from "@/components/master/field-control";
 import { nilaiKondisi } from "@/lib/form-condition";
 import { PEMAKETAN_INTI_KEYS } from "@/components/proyek/paket-template";
 import {
@@ -111,19 +118,14 @@ const ENUM_ITEM_KEYS = new Set([
  * (satu komponen, satu markup) tanpa 2 file JSX terpisah yang bisa desync.
  */
 
-const TAB_NOTES: Partial<Record<TabKey, string>> = {
-  pemaketan:
-    "Bagian \"Sekali per proyek\" tampil di tab ini; bagian \"Per paket\" jadi kartu di dialog paket. Field inti (saldo, kategori, daftar paket, data paket) tidak bisa dihapus, tapi bisa diganti nama, diurutkan, dipindah bagian, atau disembunyikan.",
-};
-
 const FIELD_TYPE_LABEL: Record<string, string> = {
-  TEXT: "Teks",
+  TEXT: "Teks singkat",
+  FIELDBOX: "Teks panjang",
   NUMBER: "Angka",
   DATE: "Tanggal",
-  DROPDOWN: "Dropdown",
+  DROPDOWN: "Pilih satu",
   CHECKBOX: "Centang",
-  FIELDBOX: "Teks Panjang",
-  UPLOAD: "Upload File",
+  UPLOAD: "Unggah dokumen",
   RASIO: "Rasio",
   INDIKATOR: "Indikator",
 };
@@ -178,7 +180,7 @@ function Switch({
 
 
 type DeleteTarget = {
-  type: "section" | "item" | "option";
+  type: "tab" | "section" | "item" | "option";
   id: string;
   label: string;
   // Jumlah kolom tambahan yang ikut terhapus (item/pilihan).
@@ -213,8 +215,9 @@ export function FormProyekTab({
   const [cloneSource, setCloneSource] = useState("");
   const [cloning, setCloning] = useState(false);
 
-  const [addSectionTabId, setAddSectionTabId] = useState<string | null>(null);
-  const [newSectionLabel, setNewSectionLabel] = useState("");
+  // Dialog "Tambah tab" / "Tambah bagian" (tabId terisi = bagian di tab itu).
+  const [tambah, setTambah] = useState<{ tabId?: string } | null>(null);
+  const [namaBaru, setNamaBaru] = useState("");
   // Tab Pemaketan: bagian baru diisi sekali per proyek / per paket.
   const [newSectionPerPaket, setNewSectionPerPaket] = useState(false);
   const [newItemLabel, setNewItemLabel] = useState("");
@@ -233,21 +236,33 @@ export function FormProyekTab({
   const [masterToken, setMasterToken] = useState(0);
   const sourceData = useSourceData(Object.keys(OPTION_SOURCES), masterToken);
   const [masterDialog, setMasterDialog] = useState<string | null>(null);
-  // Seluruh tab template kegiatan ini — daftar field pemicu "Tampil jika".
-  const [templateTabs, setTemplateTabs] = useState<FormTabNode[]>([]);
-  const [templateKegiatanId, setTemplateKegiatanId] = useState("");
+  // Form kegiatan ini untuk panel kanan (kanvasnya memuat sendiri).
+  const [template, setTemplate] = useState<{
+    kegiatanId?: string;
+    tabs: FormTabNode[];
+    tampilSkor?: boolean;
+  }>({ tabs: [] });
   useEffect(() => {
     if (!kegiatanId) return;
+    let batal = false;
     api
       .get(`/master/form-template/${kegiatanId}`)
-      .then((res) => setTemplateTabs(res.data.tabs))
-      .catch(() => setTemplateTabs([]))
-      .finally(() => setTemplateKegiatanId(kegiatanId));
+      .then((res) => !batal && setTemplate({ ...res.data, kegiatanId }))
+      .catch(() => !batal && setTemplate({ kegiatanId, tabs: [] }));
+    return () => {
+      batal = true;
+    };
   }, [kegiatanId, refreshToken]);
+  const templateTabs = template.tabs;
+  const tampilSkor = !!template.tampilSkor;
+  const tabKanvas = templateTabs.find((t) => t.key === activeTabKey) ?? templateTabs[0];
   // Template kegiatan terpilih sudah termuat & benar-benar kosong.
   const templateKosong =
-    templateKegiatanId === kegiatanId &&
-    templateTabs.every((t) => t.sections.length === 0);
+    template.kegiatanId === kegiatanId && templateTabs.every((t) => t.sections.length === 0);
+  // Tanpa isian bawaan ini form tidak bisa dipakai membuat proyek.
+  const templateKurang =
+    template.kegiatanId === kegiatanId &&
+    !templateTabs.some((t) => t.sections.some((s) => s.items.some((i) => i.key === "projectName")));
   const [newItemSource, setNewItemSource] = useState<string | null>(null);
   // Dialog "Tambah field" — juga dipakai "+ Kolom tambahan" (parent terisi).
   const [fieldDialog, setFieldDialog] = useState<{
@@ -281,22 +296,35 @@ export function FormProyekTab({
   const patchTab = (tabId: string, data: Record<string, unknown>) =>
     simpan(() => api.patch(`/master/form-tab/${tabId}`, data));
 
-  const submitAddSection = async () => {
-    if (!addSectionTabId || !newSectionLabel.trim()) return;
+  const tutupTambah = () => {
+    setTambah(null);
+    setNamaBaru("");
+    setNewSectionPerPaket(false);
+  };
+  const submitTambah = async () => {
+    const label = namaBaru.trim();
+    if (!tambah || !label) return;
     setSaving(true);
     try {
-      await api.post("/master/form-section", {
-        tabId: addSectionTabId,
-        key: newSectionLabel.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-"),
-        label: newSectionLabel.trim(),
-        perPaket: newSectionPerPaket,
-      });
-      setNewSectionPerPaket(false);
-      setAddSectionTabId(null);
-      setNewSectionLabel("");
+      if (tambah.tabId)
+        await api.post("/master/form-section", {
+          tabId: tambah.tabId,
+          key: label.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+          label,
+          perPaket: newSectionPerPaket,
+        });
+      else {
+        const res = await api.post("/master/form-tab", { kegiatanId, label });
+        setEditItemId(null);
+        setSelectedSectionId(null);
+        setActiveTabKey(res.data.key);
+      }
+      tutupTambah();
       bump();
     } catch (err: any) {
-      toast.error(err.response?.data?.message || "Gagal menambah bagian");
+      toast.error(
+        err.response?.data?.message || `Gagal menambah ${tambah.tabId ? "bagian" : "tab"}`,
+      );
     } finally {
       setSaving(false);
     }
@@ -349,7 +377,7 @@ export function FormProyekTab({
       bump();
     } catch (err: any) {
       setSaveState("error");
-      toast.error(err.response?.data?.message || "Gagal menambah field");
+      toast.error(err.response?.data?.message || "Gagal menambah isian");
     } finally {
       setSaving(false);
     }
@@ -379,12 +407,12 @@ export function FormProyekTab({
     if (!deleteTarget) return;
     setSaving(true);
     try {
-      const path =
-        deleteTarget.type === "section"
-          ? "form-section"
-          : deleteTarget.type === "item"
-            ? "form-item"
-            : "form-item-option";
+      const path = {
+        tab: "form-tab",
+        section: "form-section",
+        item: "form-item",
+        option: "form-item-option",
+      }[deleteTarget.type];
       await api.delete(`/master/${path}/${deleteTarget.id}`);
       if (deleteTarget.type === "item" && deleteTarget.id === editItemId)
         setEditItemId(null);
@@ -418,21 +446,16 @@ export function FormProyekTab({
 
   // Nama tab sudah tampil di strip tab; pengaturan tab ada di panel kanan
   // (tampil saat tidak ada field dipilih). Di sini cuma tanda tab tersembunyi.
-  const renderAdminTabHeader: ProyekFormAdminHandlers["tabHeader"] = (
-    _tabKey,
-    tab,
-  ) =>
-    tab?.isActive === false ? (
+  const renderAdminTabHeader: ProyekFormAdminHandlers["tabHeader"] = (tab) =>
+    tab.isActive === false ? (
       <p className="mb-4 rounded-lg bg-warn/12 px-4 py-2.5 text-sm text-warn-ink">
         Tab ini sedang disembunyikan dari form.
       </p>
+    ) : !tab.sections.some((s) => s.items.length) ? (
+      <p className="mb-4 rounded-lg bg-muted px-4 py-2.5 text-sm text-muted-foreground">
+        Tab ini baru tampil di form setelah ada isiannya.
+      </p>
     ) : null;
-
-  const renderAdminNote: ProyekFormAdminHandlers["note"] = (tabKey) => (
-    <p className="text-xs text-muted-foreground italic px-1 border-l-2 border-input py-1">
-      {catatanTab(tabKey) ?? "Tidak ada pengaturan tambahan untuk bagian ini."}
-    </p>
-  );
 
   // ===== Sumber pilihan (manual / tabel master) — lihat lib/option-sources =====
   // Simpan skor 1 pilihan. Opsi utk baris master dibuat saat skornya pertama
@@ -662,25 +685,17 @@ export function FormProyekTab({
     );
   };
 
-  // Catatan tab di kanvas/panel. Evaluasi menyebut tab yang SEDANG dinilai
-  // dengan nama tab dari admin (bukan daftar & nama tetap di kode).
-  const catatanTab = (tk: string) => {
-    if (tk !== "evaluasi") return TAB_NOTES[tk as TabKey];
-    const nama = templateTabs
-      .filter((t) => t.isActive !== false && t.bobot != null)
-      .map((t) => t.label);
-    if (!nama.length) return "Belum ada tab yang dinilai — nyalakan \"Tab ini dinilai\" di tab yang ingin dihitung.";
-    const daftar =
-      nama.length > 1 ? `${nama.slice(0, -1).join(", ")}, dan ${nama.at(-1)}` : nama[0];
-    return `Tab ini menampilkan hasil hitung skor otomatis dari tab ${daftar} — tidak ada yang perlu diatur di sini.`;
-  };
+  /** Tab yang hasilnya dijumlah ke skor evaluasi, untuk panel tab Evaluasi. */
+  const tabDinilai = templateTabs
+    .filter((t) => t.isActive !== false && t.bobot != null)
+    .map((t) => t.label);
 
   // Strip bobot tab yang MENEMPEL di atas panel kanan (sticky) — terpakai /
   // bobot tab, termasuk bobot yang sedang diketik (draftBobot). Merah +
   // angka lebihnya kalau lewat batas. `total` = ikut tampilkan jumlah bobot
   // semua tab yang dinilai (panel Atur tab).
   const stripBobot = (tab: FormTabNode, total = false) => {
-    if (tab.bobot == null) return null;
+    if (!tampilSkor || tab.bobot == null) return null;
     const batas = tab.bobot * 100;
     const draft = draftBobot && !draftBobot.bad ? draftBobot : undefined;
     // Indikator memakai seluruh sisa bobot tab (dibagi rata per kelompok).
@@ -786,20 +801,20 @@ export function FormProyekTab({
     </Select>
   );
 
-  // Label bagian dalam field gabungan (mis. PN/PP/KP) — kosong = default.
+  // Teks kecil di dalam isian (mis. PN/PP/KP, "Tulis keterangan") — kosong =
+  // teks bawaan.
   const renderSubLabels = (item: FormItemNode) => {
-    const defaults = SUB_LABEL_DEFAULTS[item.key];
-    if (!defaults) return null;
+    const defaults = teksBagian(item);
+    if (!Object.keys(defaults).length) return null;
     return (
       <div className="space-y-1">
-        <Label className="text-[10px] text-muted-foreground">
-          Label bagian di dalam field
-        </Label>
+        <Label className="text-xs">Teks kecil di dalam isian</Label>
         <div className="grid grid-cols-2 gap-2">
           {Object.entries(defaults).map(([part, def]) => (
             <Input
               key={part}
               className="h-8 text-xs"
+              aria-label={def}
               placeholder={def}
               defaultValue={item.subLabels?.[part] ?? ""}
               onBlur={(e) => {
@@ -896,7 +911,7 @@ export function FormProyekTab({
     list: { id: string }[],
     id: string,
     arah: -1 | 1,
-    endpoint: "form-section" | "form-item",
+    endpoint: "form-tab" | "form-section" | "form-item" | "form-item-option",
   ) => {
     const i = list.findIndex((x) => x.id === id);
     const j = i + arah;
@@ -910,6 +925,49 @@ export function FormProyekTab({
       "Gagal menyimpan urutan",
     );
   };
+
+  /** Saklar "Tampil di form"; terkunci kalau berisi isian yang selalu wajib. */
+  const barisTampil = (tampil: boolean, terkunci: boolean, onChange: (v: boolean) => void) => (
+    <div className="flex items-center justify-between gap-3">
+      <Label className="flex-col items-start gap-0.5 text-sm font-normal">
+        Tampil di form
+        {terkunci && (
+          <span className="block text-[11px] text-muted-foreground">
+            Berisi isian yang selalu wajib, jadi tidak bisa disembunyikan
+          </span>
+        )}
+      </Label>
+      <Switch
+        label="Tampil di form"
+        checked={tampil}
+        disabled={terkunci && tampil}
+        onChange={onChange}
+      />
+    </div>
+  );
+
+  /** Skor evaluasi tampil atau tidak, untuk seluruh form kegiatan ini. */
+  const saklarSkor = () => (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-3">
+        <Label className="text-sm font-normal">Tampilkan skor</Label>
+        <Switch
+          label="Tampilkan skor"
+          checked={tampilSkor}
+          onChange={(v) =>
+            simpan(() => api.patch(`/master/form-template/${kegiatanId}`, { tampilSkor: v }))
+          }
+        />
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        {!tampilSkor
+          ? "Skor belum terlihat di form, detail proyek, Pemeriksaan, dan export. Bobot yang sudah diisi tetap tersimpan."
+          : tabDinilai.length
+            ? `Dijumlah dari tab ${tabDinilai.join(", ")}.`
+            : "Belum ada tab yang dinilai. Nyalakan \"Tab ini dinilai\" di tab yang ingin dihitung."}
+      </p>
+    </div>
+  );
 
   const tombolUrutan = (onNaik: (() => void) | null, onTurun: (() => void) | null) => (
     <div className="flex items-center justify-between gap-3">
@@ -926,16 +984,18 @@ export function FormProyekTab({
   );
 
   const renderTabPanel = () => {
-    const tab = templateTabs.find((t) => t.key === activeTabKey);
-    if (!tab)
-      return <p className="text-sm text-muted-foreground">Pilih tab di kiri.</p>;
-    const tk = tab.key as TabKey;
+    const tab = tabKanvas;
+    if (!tab) return <p className="text-sm text-muted-foreground">Pilih tab di kiri.</p>;
+    const idx = templateTabs.indexOf(tab);
+    const wajibTetap = tab.sections.some(
+      (s) => !s.perPaket && s.items.some((i) => ALWAYS_REQUIRED_BAKU_KEYS.has(i.key)),
+    );
     return (
       <div className="space-y-5">
         <div className="space-y-1">
           <p className="text-base font-bold">Atur tab</p>
           <p className="text-xs text-muted-foreground">
-            Klik field di kiri untuk mengatur field-nya.
+            Klik isian di kiri untuk mengatur isiannya.
           </p>
         </div>
         {stripBobot(tab, true)}
@@ -959,7 +1019,7 @@ export function FormProyekTab({
             id="panel-desk-tab"
             key={`${tab.id}-desc`}
             className="min-h-[64px] text-sm"
-            placeholder={TAB_DEFAULT_DESCRIPTIONS[tk]}
+            placeholder="Boleh dikosongkan"
             defaultValue={tab.description ?? ""}
             onBlur={(e) => {
               const v = e.target.value.trim();
@@ -968,9 +1028,10 @@ export function FormProyekTab({
             }}
           />
         </div>
+        {tab.key === "evaluasi" && saklarSkor()}
         {/* Evaluasi = hasil penilaian, tidak bisa dinilai. Pemaketan menunggu
             aturan nilai per paket (lihat memori tab-tanpa-bobot). */}
-        {tab.key !== "evaluasi" && (
+        {tampilSkor && tab.key !== "evaluasi" && (
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-3">
               <Label className="text-sm font-normal">Tab ini dinilai</Label>
@@ -985,12 +1046,12 @@ export function FormProyekTab({
               {tab.key === "pemaketan"
                 ? "Bisa dinyalakan setelah aturan penilaian paket ditentukan."
                 : tab.bobot == null
-                  ? "Tidak masuk skor evaluasi. Bobot field yang sudah diisi tetap tersimpan."
+                  ? "Tidak masuk skor evaluasi. Bobot isian yang sudah diatur tetap tersimpan."
                   : "Masuk skor evaluasi sesuai bobot di bawah."}
             </p>
           </div>
         )}
-        {tab.bobot != null && (
+        {tampilSkor && tab.bobot != null && (
           <div className="flex items-center justify-between gap-3">
             <Label htmlFor="panel-bobot-tab" className="text-sm font-normal">
               Bobot maksimal tab
@@ -1014,26 +1075,30 @@ export function FormProyekTab({
             </div>
           </div>
         )}
-        <div className="flex items-center justify-between gap-3">
-          <Label className="text-sm font-normal">Tampil di form</Label>
-          <Switch
-            checked={tab.isActive !== false}
-            onChange={(v) => patchTab(tab.id, { isActive: v })}
-            label="Tampilkan/sembunyikan tab ini"
-          />
-        </div>
-        {catatanTab(tk) && (
+        {barisTampil(tab.isActive !== false, wajibTetap, (v) => patchTab(tab.id, { isActive: v }))}
+        {tombolUrutan(
+          idx > 0 ? () => pindahUrutan(templateTabs, tab.id, -1, "form-tab") : null,
+          idx < templateTabs.length - 1
+            ? () => pindahUrutan(templateTabs, tab.id, 1, "form-tab")
+            : null,
+        )}
+        {tab.key === "pemaketan" && (
           <p className="rounded-md bg-muted/60 p-2.5 text-xs text-muted-foreground">
-            {catatanTab(tk)}
+            Bagian &quot;Sekali per proyek&quot; tampil di tab ini. Bagian &quot;Per paket&quot;
+            tampil saat pengisi membuka satu paket.
           </p>
         )}
-        {tab.key !== "evaluasi" && (
+        <Button variant="outline" className="w-full" onClick={() => setTambah({ tabId: tab.id })}>
+          <Plus size={14} className="mr-1.5" /> Tambah bagian
+        </Button>
+        {/* Tab buatan admin (awalan "tab-", dijaga juga di server). */}
+        {tab.key.startsWith("tab-") && (
           <Button
             variant="outline"
-            className="w-full"
-            onClick={() => setAddSectionTabId(tab.id)}
+            className="w-full border-destructive/40 text-destructive hover:bg-destructive/5"
+            onClick={() => setDeleteTarget({ type: "tab", id: tab.id, label: tab.label })}
           >
-            <Plus size={14} className="mr-1.5" /> Tambah bagian
+            <Trash2 size={14} className="mr-1.5" /> Hapus tab
           </Button>
         )}
       </div>
@@ -1065,7 +1130,7 @@ export function FormProyekTab({
           </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Bagian = kelompok field dengan judul kecil di dalam satu tab.
+            Bagian = kelompok isian dengan judul kecil di dalam satu tab.
           </p>
         </div>
         <div className="space-y-1.5">
@@ -1082,13 +1147,11 @@ export function FormProyekTab({
             }
           />
         </div>
-        <div className="flex items-center justify-between gap-3">
-          <Label className="text-sm font-normal">Tampil di form</Label>
-          <Switch
-            checked={section.isActive !== false}
-            onChange={(v) => patchSection(section.id, { isActive: v })}
-          />
-        </div>
+        {barisTampil(
+          section.isActive !== false,
+          section.items.some((i) => ALWAYS_REQUIRED_BAKU_KEYS.has(i.key)),
+          (v) => patchSection(section.id, { isActive: v }),
+        )}
         {tab.key === "pemaketan" &&
           (() => {
             // Bagian berisi field inti tidak bisa ganti jenis (field intinya
@@ -1116,8 +1179,8 @@ export function FormProyekTab({
                 </div>
                 <p className="text-[11px] text-muted-foreground">
                   {adaInti
-                    ? "Berisi field inti, jenisnya tetap."
-                    : "Per paket = jadi kartu di dialog paket."}
+                    ? "Berisi isian bawaan, jadi jenisnya tetap."
+                    : "Per paket = tampil saat pengisi membuka satu paket."}
                 </p>
               </div>
             );
@@ -1146,7 +1209,7 @@ export function FormProyekTab({
                 </div>
                 {!kategori ? (
                   <p className="text-[11px] text-warn-ink">
-                    Belum ada field Kategori Paket di tab Pemaketan.
+                    Belum ada isian Kategori Paket di tab Pemaketan.
                   </p>
                 ) : (
                   pilihanItem(kategori).map((o) => (
@@ -1178,7 +1241,11 @@ export function FormProyekTab({
             ? () => pindahUrutan(tab.sections, section.id, 1, "form-section")
             : null,
         )}
-        {!section.items.some((i) => PEMAKETAN_INTI_KEYS.has(i.key)) && (
+        {section.items.some((i) => BAKU_ITEM_KEYS.has(i.key)) ? (
+          <p className="text-[11px] text-muted-foreground">
+            Bagian ini berisi isian bawaan, jadi hanya bisa disembunyikan, tidak bisa dihapus.
+          </p>
+        ) : (
           <Button
             variant="outline"
             className="w-full border-destructive/40 text-destructive hover:bg-destructive/5"
@@ -1204,15 +1271,6 @@ export function FormProyekTab({
     return nilai.join(" / ") || "(belum dipilih)";
   };
 
-  const labelTipe = (item: FormItemNode) =>
-    [
-      FIELD_TYPE_LABEL[item.fieldType] ?? item.fieldType,
-      item.optionSource ? "dari master" : null,
-      BAKU_ITEM_KEYS.has(item.key) ? "bawaan" : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-
   const renderPanel = () => {
     const loc = lokasiItem(editItemId);
     if (!loc)
@@ -1221,7 +1279,7 @@ export function FormProyekTab({
     const isBaku = BAKU_ITEM_KEYS.has(item.key);
     const wajibTetap = ALWAYS_REQUIRED_BAKU_KEYS.has(item.key);
     const induk = indukDari(section, item);
-    const berskor = tab.bobot != null;
+    const berskor = tampilSkor && tab.bobot != null;
     const isEnum = ENUM_ITEM_KEYS.has(item.key);
     const tipePilihan = item.fieldType === "DROPDOWN" || item.fieldType === "CHECKBOX";
     const punyaPilihan = isEnum || !!item.optionSource || (!isBaku && tipePilihan);
@@ -1267,8 +1325,7 @@ export function FormProyekTab({
     // Centang tunggal (ya/tidak, tanpa daftar pilihan) — mis. kriteria
     // Kinerja, FKB/FKW/MPA: bobot di field itu sendiri & kolom tambahannya
     // muncul saat dicentang (conditionValue "true").
-    const centangTunggal =
-      item.fieldType === "CHECKBOX" && !item.optionSource && item.options.length === 0;
+    const centangTunggal = item.fieldType === "CHECKBOX" && !centangBanyak(item);
     const kolomCentang = anak.filter((c) => nilaiKondisi(c.conditionValue).includes("true"));
 
     return (
@@ -1284,7 +1341,7 @@ export function FormProyekTab({
             </button>
           )}
           <div className="flex items-center justify-between gap-2">
-            <p className="text-base font-bold">Atur field</p>
+            <p className="text-base font-bold">Atur isian</p>
             <Button
             size="icon"
             variant="ghost"
@@ -1305,7 +1362,7 @@ export function FormProyekTab({
         {/* Dasar */}
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label htmlFor="panel-nama-field" className="text-xs">Nama field</Label>
+            <Label htmlFor="panel-nama-field" className="text-xs">Nama isian</Label>
             <Input
               id="panel-nama-field"
               key={`${k}-label`}
@@ -1319,7 +1376,7 @@ export function FormProyekTab({
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">Tipe</Label>
+            <Label className="text-xs">Jenis isian</Label>
             <Select
               value={item.fieldType}
               disabled={isBaku || item.fieldType === "RASIO" || item.fieldType === "INDIKATOR"}
@@ -1347,22 +1404,59 @@ export function FormProyekTab({
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-center justify-between gap-3">
-            <Label className="flex-col items-start gap-0.5 text-sm font-normal">
-              Wajib diisi
-              <span className="block text-[11px] text-muted-foreground">
-                Proyek tidak bisa disimpan kalau kosong
-              </span>
-            </Label>
-            {wajibTetap ? (
-              <span className="text-xs text-muted-foreground">Selalu wajib</span>
-            ) : (
-              <Switch
-                checked={item.required === true}
-                onChange={(v) => patchItem(item.id, { required: v })}
+          {!["RASIO", "INDIKATOR"].includes(item.fieldType) && (
+            <div className="space-y-1.5">
+              <Label htmlFor="panel-petunjuk" className="text-xs">Petunjuk</Label>
+              <Input
+                id="panel-petunjuk"
+                key={`${k}-petunjuk`}
+                className="h-9 text-sm"
+                placeholder={
+                  item.key === "skorEvaluasi"
+                    ? "Menyusul"
+                    : petunjukDiBawah(item)
+                      ? "Boleh dikosongkan"
+                      : item.fieldType === "DROPDOWN"
+                        ? petunjukPilih({ label: item.label })
+                        : item.fieldType === "UPLOAD"
+                          ? "Klik untuk unggah dokumen"
+                          : "Contoh isian, boleh dikosongkan"
+                }
+                defaultValue={item.petunjuk ?? ""}
+                onBlur={(e) => {
+                  const v = e.target.value.trim();
+                  if (v !== (item.petunjuk ?? "")) patchItem(item.id, { petunjuk: v || null });
+                }}
               />
-            )}
-          </div>
+              <p className="text-[11px] text-muted-foreground">
+                {item.key === "skorEvaluasi"
+                  ? "Tampil selama skor belum ditampilkan."
+                  : petunjukDiBawah(item)
+                    ? "Tampil kecil di bawah isian ini."
+                    : "Tampil di kotaknya selama belum diisi."}
+              </p>
+            </div>
+          )}
+          {item.key === "skorEvaluasi" && saklarSkor()}
+          {!hanyaTampil(item) && (
+            <div className="flex items-center justify-between gap-3">
+              <Label className="flex-col items-start gap-0.5 text-sm font-normal">
+                Wajib diisi
+                <span className="block text-[11px] text-muted-foreground">
+                  Proyek tidak bisa disimpan kalau kosong
+                </span>
+              </Label>
+              {wajibTetap ? (
+                <span className="text-xs text-muted-foreground">Selalu wajib</span>
+              ) : (
+                <Switch
+                  label="Wajib diisi"
+                  checked={item.required === true}
+                  onChange={(v) => patchItem(item.id, { required: v })}
+                />
+              )}
+            </div>
+          )}
           {!wajibTetap &&
             (() => {
               // Bagian/tab disembunyikan -> field ikut tersembunyi; saklarnya
@@ -1384,6 +1478,7 @@ export function FormProyekTab({
                     )}
                   </Label>
                   <Switch
+                    label="Tampil di form"
                     checked={!induKTersembunyi && item.isActive !== false}
                     disabled={!!induKTersembunyi}
                     onChange={(v) => patchItem(item.id, { isActive: v })}
@@ -1393,34 +1488,49 @@ export function FormProyekTab({
             })()}
           {!induk &&
             (() => {
-              // Pindah ke bagian lain di tab yang sama (field inti paket cuma
-              // antar bagian per paket, inti proyek cuma antar bagian proyek).
+              // Rasio, indikator & isian paket dihitung/ditampilkan khusus di
+              // tabnya, jadi cuma pindah antar bagian di tab itu (server juga
+              // menolak). Isian lain bebas ke bagian mana pun yang diisi per proyek.
               const inti = PEMAKETAN_INTI_KEYS.has(item.key);
-              const tujuan = tab.sections.filter(
-                (sec) =>
-                  sec.id !== section.id &&
-                  (!inti || !!sec.perPaket === !!section.perPaket),
-              );
+              const tetapDiTab =
+                inti || !!section.perPaket || ["RASIO", "INDIKATOR"].includes(item.fieldType);
+              const tujuan = templateTabs
+                .filter((t) => t.id === tab.id || !tetapDiTab)
+                .map((t) => ({
+                  tab: t,
+                  bagian: t.sections.filter(
+                    (s) =>
+                      s.id !== section.id &&
+                      (t.id === tab.id ? !inti || !!s.perPaket === !!section.perPaket : !s.perPaket),
+                  ),
+                }))
+                .filter((t) => t.bagian.length);
               if (!tujuan.length) return null;
               return (
                 <div className="space-y-1.5">
-                  <Label className="text-xs">Pindah ke bagian lain</Label>
+                  <Label className="text-xs">Letak</Label>
                   <Select
                     value=""
                     onValueChange={(v) => {
                       patchItem(item.id, { sectionId: v });
-                      setSelectedSectionId(null);
+                      // Kanvas ikut ke tab tujuannya.
+                      setActiveTabKey(tujuan.find((t) => t.bagian.some((s) => s.id === v))!.tab.key);
                     }}
                   >
-                    <SelectTrigger aria-label="Pindah ke bagian lain" className="h-9 text-sm">
-                      <SelectValue placeholder={`Sekarang: ${section.label}`} />
+                    <SelectTrigger aria-label="Pindah ke bagian lain" className="h-9 w-full min-w-0 text-sm">
+                      <SelectValue placeholder={`${tab.label} › ${section.label}`} />
                     </SelectTrigger>
                     <SelectContent>
-                      {tujuan.map((sec) => (
-                        <SelectItem key={sec.id} value={sec.id}>
-                          {sec.label}
-                          {tab.key === "pemaketan" && (sec.perPaket ? " · per paket" : " · per proyek")}
-                        </SelectItem>
+                      {tujuan.map((t) => (
+                        <SelectGroup key={t.tab.id}>
+                          <SelectLabel>{t.tab.label}</SelectLabel>
+                          {t.bagian.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.label}
+                              {t.tab.key === "pemaketan" && (s.perPaket ? " · per paket" : " · per proyek")}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
                       ))}
                     </SelectContent>
                   </Select>
@@ -1441,7 +1551,7 @@ export function FormProyekTab({
         {induk && nilaiKondisi(item.conditionValue).length === 0 && (
           <div className="space-y-2 rounded-md bg-warn/12 p-2.5 text-xs text-warn-ink">
             <p>
-              Field ini terhubung ke &quot;{induk.label}&quot; tapi belum ke
+              Isian ini terhubung ke &quot;{induk.label}&quot; tapi belum ke
               pilihan mana pun, jadi tidak pernah muncul di form.
             </p>
             <Button
@@ -1452,7 +1562,7 @@ export function FormProyekTab({
                 patchItem(item.id, { conditionItemId: null, conditionValue: null })
               }
             >
-              Jadikan field biasa (selalu tampil)
+              Jadikan isian biasa (selalu tampil)
             </Button>
           </div>
         )}
@@ -1618,7 +1728,7 @@ export function FormProyekTab({
             <div className="space-y-3 border-t pt-4">
               <p className="text-sm font-bold">Rumus rasio</p>
               <p className="text-[11px] text-muted-foreground">
-                Dihitung otomatis untuk tiap kategori paket Utama, lalu dirata-rata. User tidak mengisi apa pun.
+                Dihitung otomatis untuk tiap kategori paket Utama. Pengisi tidak mengisi apa pun.
               </p>
               <div className="flex items-center gap-2">
                 {pilihSumber(cfg.pembilang, "pembilang")}
@@ -1695,16 +1805,18 @@ export function FormProyekTab({
                   </div>
                 )}
               </div>
-              <div className="flex items-center justify-between gap-3">
-                <Label className="text-sm font-normal">Bobot kalau terpenuhi</Label>
-                {scoreInput(
-                  item.score,
-                  (v) => {
-                    if (v !== item.score) patchItem(item.id, { score: v });
-                  },
-                  { tab, itemId: item.id, label: item.label },
-                )}
-              </div>
+              {berskor && (
+                <div className="flex items-center justify-between gap-3">
+                  <Label className="text-sm font-normal">Bobot kalau terpenuhi</Label>
+                  {scoreInput(
+                    item.score,
+                    (v) => {
+                      if (v !== item.score) patchItem(item.id, { score: v });
+                    },
+                    { tab, itemId: item.id, label: item.label },
+                  )}
+                </div>
+              )}
             </div>
           );
         })()}
@@ -1761,15 +1873,15 @@ export function FormProyekTab({
                 )}
                 {item.fieldType === "CHECKBOX" && (
                   <p className="text-[11px] text-muted-foreground">
-                    Centang: user bisa memilih lebih dari satu; bobot pilihan
-                    yang dicentang dijumlahkan.
+                    Pengisi bisa memilih lebih dari satu.
+                    {berskor && " Bobot pilihan yang dicentang dijumlahkan."}
                   </p>
                 )}
               </div>
             )}
             {butuhInduk && (
               <div className="space-y-1.5">
-                <Label className="text-xs">Mengikuti field</Label>
+                <Label className="text-xs">Mengikuti isian</Label>
                 <Select
                   value={item.optionParentKey ?? MANUAL}
                   onValueChange={(v) =>
@@ -1780,7 +1892,7 @@ export function FormProyekTab({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={MANUAL}>— Pilih field induk —</SelectItem>
+                    <SelectItem value={MANUAL}>— Pilih isian induk —</SelectItem>
                     {indukList.map((c) => (
                       <SelectItem key={c.key} value={c.key}>
                         {c.label}
@@ -1791,8 +1903,8 @@ export function FormProyekTab({
                 {!item.optionParentKey && (
                   <p className="text-[11px] text-warn-ink">
                     {indukList.length
-                      ? "Pilih field induknya — tanpa induk, pilihan di form akan kosong."
-                      : "Belum ada field yang bisa jadi induk. Tambahkan dulu fieldnya, lalu pilih di sini."}
+                      ? "Pilih isian induknya. Tanpa induk, pilihan di form akan kosong."
+                      : "Belum ada isian yang bisa jadi induk. Tambahkan dulu isiannya, lalu pilih di sini."}
                   </p>
                 )}
               </div>
@@ -1803,7 +1915,7 @@ export function FormProyekTab({
                   {sumberDef?.parent === "kegiatan"
                     ? "Pilihan mengikuti kegiatan proyek."
                     : butuhInduk
-                      ? "Pilihan mengikuti isi field induk di atas."
+                      ? "Pilihan mengikuti isian induk di atas."
                       : Editor
                         ? "Daftar mengikuti data master, berlaku untuk semua kegiatan."
                         : "Data referensi resmi, tidak dikelola di aplikasi ini."}
@@ -1824,7 +1936,7 @@ export function FormProyekTab({
 
             {rows.length > 0 && (
               <div className="space-y-2">
-                {rows.map((row) => {
+                {rows.map((row, i) => {
                   const kolom = anak.filter((c) =>
                     nilaiKondisi(c.conditionValue).includes(row.value),
                   );
@@ -1860,6 +1972,25 @@ export function FormProyekTab({
                             (v) => saveOptionScore(item, row, row.opt, v),
                             { tab, itemId: item.id, value: row.value, label: row.label },
                           )}
+                        {manual && row.opt && rows.length > 1 && (
+                          <span className="flex shrink-0">
+                            {([[-1, ChevronUp, "Naikkan"], [1, ChevronDown, "Turunkan"]] as const).map(
+                              ([arah, Ikon, kata]) => (
+                                <Button
+                                  key={arah}
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-6 text-muted-foreground"
+                                  aria-label={`${kata} ${row.label}`}
+                                  disabled={arah < 0 ? i === 0 : i === rows.length - 1}
+                                  onClick={() => pindahUrutan(item.options, row.opt!.id, arah, "form-item-option")}
+                                >
+                                  <Ikon size={13} />
+                                </Button>
+                              ),
+                            )}
+                          </span>
+                        )}
                         {(manual || row.stale) && row.opt && (
                           <Button
                             variant="ghost"
@@ -1911,8 +2042,8 @@ export function FormProyekTab({
             )}
             {rows.length === 0 && !item.optionSource && (
               <p className="text-[11px] text-muted-foreground">
-                {item.fieldType === "CHECKBOX"
-                  ? "Belum ada pilihan — tanpa pilihan, field ini tampil sebagai satu kotak centang ya/tidak."
+                {centangTunggal
+                  ? "Belum ada pilihan. Tanpa pilihan, isian ini tampil sebagai satu kotak centang ya/tidak."
                   : "Belum ada pilihan."}
               </p>
             )}
@@ -1942,10 +2073,32 @@ export function FormProyekTab({
                 </Button>
               </div>
             )}
+            {/* Bentuk centang di form (lihat pilihan-centang.tsx). Tagging di
+                dialog paket punya tampilan sendiri. */}
+            {item.fieldType === "CHECKBOX" && !centangTunggal && tab.key !== "pemaketan" &&
+              (
+                [
+                  ["tambahSendiri", "Pengisi boleh menambah pilihan sendiri", "Hanya berlaku di proyek yang diisi"],
+                  ["lampiran", "Tiap pilihan punya keterangan dan dokumen", "Muncul di bawah pilihan yang dicentang"],
+                ] as const
+              ).map(([kunci, judul, ket]) => (
+                <div key={kunci} className="flex items-center justify-between gap-3">
+                  <Label className="flex-col items-start gap-0.5 text-sm font-normal">
+                    {judul}
+                    <span className="block text-[11px] text-muted-foreground">{ket}</span>
+                  </Label>
+                  <Switch
+                    label={judul}
+                    checked={!!item[kunci]}
+                    onChange={(v) => patchItem(item.id, { [kunci]: v })}
+                  />
+                </div>
+              ))}
           </div>
         )}
 
         {/* Lanjutan */}
+        {(!induk || Object.keys(teksBagian(item)).length > 0) && (
         <div className="border-t pt-3">
           <button
             type="button"
@@ -1956,34 +2109,33 @@ export function FormProyekTab({
           </button>
           {lanjutanOpen && (
             <div className="mt-3 space-y-3">
-              <div className="space-y-1.5">
-                <Label className="text-xs">Lebar di form</Label>
-                <Select
-                  value={item.width ?? "AUTO"}
-                  onValueChange={(v) =>
-                    patchItem(item.id, {
-                      width: v === "AUTO" ? null : (v as "HALF" | "FULL"),
-                    })
-                  }
-                >
-                  <SelectTrigger className="h-9 text-sm">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(WIDTH_LABEL).map(([v, l]) => (
-                      <SelectItem key={v} value={v}>
-                        {l}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              {!induk && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Lebar di form</Label>
+                  <Select
+                    value={lebarIsian(item)}
+                    onValueChange={(v) => patchItem(item.id, { width: v })}
+                  >
+                    <SelectTrigger aria-label="Lebar di form" className="h-9 text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(LEBAR_ISIAN).map(([v, l]) => (
+                        <SelectItem key={v} value={v}>
+                          {l.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               {renderSubLabels(item)}
             </div>
           )}
         </div>
+        )}
 
-        {!wajibTetap && !PEMAKETAN_INTI_KEYS.has(item.key) && (
+        {!isBaku && (
           <Button
             variant="outline"
             className="w-full border-destructive/40 text-destructive hover:bg-destructive/5"
@@ -1996,7 +2148,7 @@ export function FormProyekTab({
               })
             }
           >
-            <Trash2 size={14} className="mr-1.5" /> Hapus field
+            <Trash2 size={14} className="mr-1.5" /> Hapus isian
           </Button>
         )}
       </div>
@@ -2029,8 +2181,7 @@ export function FormProyekTab({
             )}
           >
             {item.fieldType === "CHECKBOX" &&
-            !item.optionSource &&
-            item.options.length === 0 &&
+            !centangBanyak(item) &&
             nilaiKondisi(c.conditionValue).includes("true") ? (
               <p className="mb-1.5 text-[11px] font-semibold text-primary">
                 ↳ Muncul jika dicentang
@@ -2045,7 +2196,7 @@ export function FormProyekTab({
               </p>
             ) : (
               <p className="mb-1.5 text-[11px] font-semibold text-warn-ink">
-                ↳ Belum terhubung ke pilihan mana pun — field ini tidak muncul di form
+                ↳ Belum terhubung ke pilihan mana pun, jadi tidak muncul di form
               </p>
             )}
             <div inert className="pointer-events-none select-none">
@@ -2066,24 +2217,10 @@ export function FormProyekTab({
     );
   };
 
-  const renderAdminSectionsBody: ProyekFormAdminHandlers["sectionsBody"] = (
-    tabKey,
-    tabId,
-    sections,
-    renderItem,
-    gridClass,
-  ) => {
-    if (!tabId) {
-      return (
-        <p className="text-xs text-muted-foreground italic">
-          Tab ini belum ada di template — coba &quot;Salin dari kegiatan
-          lain&quot;.
-        </p>
-      );
-    }
+  const renderAdminSectionsBody: ProyekFormAdminHandlers["sectionsBody"] = (tab, renderItem) => {
     return (
       <div className="space-y-5">
-        {sections.map((section) => {
+        {tab.sections.map((section) => {
           const akar = akarDari(section);
           const terpilih = selectedSectionId === section.id;
           return (
@@ -2096,9 +2233,9 @@ export function FormProyekTab({
               )}
             >
               <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-sm font-bold">{section.label}</span>
-                  {tabKey === "pemaketan" && (
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+                  <span className="text-sm font-bold">{section.label}</span>
+                  {tab.key === "pemaketan" && (
                     <Badge
                       variant="outline"
                       className={cn(
@@ -2109,15 +2246,15 @@ export function FormProyekTab({
                       {section.perPaket ? "Per paket" : "Sekali per proyek"}
                     </Badge>
                   )}
-                  {section.conditionItemId && (
-                    <Badge variant="outline" className="shrink-0 text-[10px] font-normal text-primary">
-                      Khusus {syaratBagian(section)}
-                    </Badge>
-                  )}
                   {section.isActive === false && (
                     <Badge variant="outline" className="text-[10px] text-muted-foreground">
                       Disembunyikan
                     </Badge>
+                  )}
+                  {section.conditionItemId && (
+                    <p className="w-full text-xs text-muted-foreground">
+                      Hanya muncul untuk {syaratBagian(section)}
+                    </p>
                   )}
                 </div>
                 <Button
@@ -2137,34 +2274,29 @@ export function FormProyekTab({
               <div className={cn("space-y-3", section.isActive === false && "opacity-60")}>
               {akar.length === 0 && (
                 <p className="text-xs text-muted-foreground italic">
-                  Belum ada field di bagian ini.
+                  Belum ada isian di bagian ini.
                 </p>
               )}
-              <div className={gridClass}>
+              <div className={GRID_FORM}>
                 {akar.map((item) => (
                   <div
                     key={item.id}
                     onClick={() => pilihField(item.id)}
                     className={cn(
-                      "relative cursor-pointer rounded-xl bg-white p-4 transition-colors",
-                      (isItemWide(item) || kolomTambahanDari(section, item).length > 0) &&
-                        "sm:col-span-full",
+                      "min-w-0 cursor-pointer rounded-xl bg-white p-4 transition-colors",
+                      // Kolom tambahannya ikut di dalam kartu, jadi butuh selebar penuh.
+                      kolomTambahanDari(section, item).length ? "col-span-full" : kelasLebar(item),
                       item.isActive === false && "opacity-50",
                       editItemId === item.id
                         ? "border-2 border-primary"
                         : "border border-input shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-primary/60",
                     )}
                   >
-                    {/* Label tipe sebaris dengan judul field (pojok kanan
-                        atas), bukan baris sendiri. */}
-                    <div className="pointer-events-none absolute right-4 top-4 z-10 flex items-center gap-1.5 bg-white pl-2 text-[11px] leading-5 text-muted-foreground">
-                      {item.isActive === false && (
-                        <Badge variant="outline" className="text-[9px]">
-                          Disembunyikan
-                        </Badge>
-                      )}
-                      <span>{labelTipe(item)}</span>
-                    </div>
+                    {item.isActive === false && (
+                      <Badge variant="outline" className="mb-2 text-[10px]">
+                        Disembunyikan
+                      </Badge>
+                    )}
                     <div inert className="pointer-events-none select-none">
                       {renderItem(item)}
                     </div>
@@ -2174,10 +2306,10 @@ export function FormProyekTab({
               </div>
               <button
                 type="button"
-                onClick={() => bukaTambahField(section.id, tabKey)}
+                onClick={() => bukaTambahField(section.id, tab.key)}
                 className="flex h-12 w-full items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-input text-sm font-semibold text-foreground transition-colors hover:border-primary/60 hover:bg-white hover:text-primary"
               >
-                <Plus size={14} /> Tambah field
+                <Plus size={14} /> Tambah isian
               </button>
               </div>
             </section>
@@ -2185,7 +2317,7 @@ export function FormProyekTab({
         })}
         <button
           type="button"
-          onClick={() => setAddSectionTabId(tabId)}
+          onClick={() => setTambah({ tabId: tab.id })}
           className="flex h-14 w-full items-center justify-center gap-1.5 rounded-[14px] border-2 border-dashed border-input text-sm font-semibold text-foreground transition-colors hover:border-primary/60 hover:bg-white hover:text-primary"
         >
           <Plus size={15} /> Tambah bagian
@@ -2197,7 +2329,17 @@ export function FormProyekTab({
   const adminHandlers: ProyekFormAdminHandlers = {
     tabHeader: renderAdminTabHeader,
     sectionsBody: renderAdminSectionsBody,
-    note: renderAdminNote,
+    ujungTab: (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="mb-1.5 shrink-0"
+        onClick={() => setTambah({})}
+      >
+        <Plus size={13} className="mr-1" /> Tab
+      </Button>
+    ),
   };
 
   return (
@@ -2277,7 +2419,7 @@ export function FormProyekTab({
           <p className="text-lg font-bold">Kegiatan ini belum punya Form Proyek</p>
           <p className="mt-2 text-sm text-muted-foreground">
             Cara tercepat: salin form dari kegiatan lain yang sudah lengkap,
-            lalu sesuaikan field, pilihan, dan bobotnya di sini.
+            lalu sesuaikan isian dan pilihannya di sini.
           </p>
           <Button className="mt-6" onClick={() => setCloneOpen(true)}>
             <Copy size={14} className="mr-1.5" /> Salin dari kegiatan lain
@@ -2285,10 +2427,22 @@ export function FormProyekTab({
         </div>
       )}
 
+      {templateKurang && !templateKosong && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-warn/12 px-4 py-2.5 text-sm text-warn-ink">
+          <p>
+            Form ini belum lengkap: isian Balai dan Nama Proyek belum ada, jadi belum bisa dipakai
+            membuat proyek.
+          </p>
+          <Button size="sm" variant="outline" className="bg-white" onClick={() => setCloneOpen(true)}>
+            Salin dari kegiatan lain
+          </Button>
+        </div>
+      )}
+
       {kegiatanId && !templateKosong && mode === "isi" && (
         <div className="space-y-2">
           <p className="rounded-lg bg-primary/10 px-4 py-2.5 text-sm text-primary">
-            Mode coba: ini tampilan yang dilihat user saat membuat proyek.
+            Mode coba: ini tampilan yang dilihat pengisi saat membuat proyek.
             Isian di sini tidak tersimpan.
           </p>
           <ProyekFormDialog
@@ -2316,6 +2470,7 @@ export function FormProyekTab({
               adminHandlers={adminHandlers}
               adminRefreshToken={refreshToken}
               masterRefreshToken={masterToken}
+              tabKey={activeTabKey}
               onActiveTabChange={(k) => {
                 setActiveTabKey(k);
                 setEditItemId(null);
@@ -2325,7 +2480,7 @@ export function FormProyekTab({
             />
           </div>
           <aside
-            aria-label="Pengaturan field"
+            aria-label="Pengaturan isian"
             className="w-full rounded-[14px] border border-input bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:w-[400px] xl:shrink-0 xl:overflow-y-auto">
             {renderPanel()}
           </aside>
@@ -2342,20 +2497,20 @@ export function FormProyekTab({
             <DialogTitle>
               {fieldDialog?.parent
                 ? `Kolom tambahan untuk "${fieldDialog.parent.label}"`
-                : "Tambah field"}
+                : "Tambah isian"}
             </DialogTitle>
           </DialogHeader>
           {fieldDialog?.parent && (
             <p className="rounded-md bg-primary/10 p-2.5 text-xs text-primary">
               Kolom ini hanya muncul di form kalau &quot;{fieldDialog.parent.label}&quot;{" "}
               {fieldDialog.parent.item.fieldType === "CHECKBOX" ? "dicentang" : "dipilih"}.
-              Kolom tambahan tidak punya bobot sendiri: bobot pilihan itu baru masuk
-              setelah kolom ini diisi.
+              {tampilSkor &&
+                " Kolom tambahan tidak punya bobot sendiri: bobot pilihan itu baru masuk setelah kolom ini diisi."}
             </p>
           )}
           <div className="space-y-4 py-1">
             <div className="space-y-1.5">
-              <Label htmlFor="field-dialog-nama">Nama field</Label>
+              <Label htmlFor="field-dialog-nama">Nama isian</Label>
               <Input
                 id="field-dialog-nama"
                 autoFocus
@@ -2366,7 +2521,7 @@ export function FormProyekTab({
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Tipe</Label>
+              <Label>Jenis isian</Label>
               <div className="flex flex-wrap gap-2">
                 {FIELD_TYPE_OPTIONS.filter(
                   (ft) =>
@@ -2399,7 +2554,7 @@ export function FormProyekTab({
                 <Label>Isi pilihan dari</Label>
                 {sourceSelect(newItemSource, setNewItemSource, false)}
                 <p className="text-xs text-muted-foreground">
-                  Pilihan & bobotnya diatur setelah field dibuat, di panel kanan.
+                  Pilihannya diatur setelah isian dibuat, di panel kanan.
                 </p>
               </div>
             )}
@@ -2413,7 +2568,7 @@ export function FormProyekTab({
               <span className="text-sm">
                 Wajib diisi
                 <span className="block text-xs text-muted-foreground">
-                  User tidak bisa menyimpan proyek kalau field ini kosong.
+                  Pengisi tidak bisa menyimpan proyek kalau isian ini kosong.
                 </span>
               </span>
             </label>
@@ -2460,31 +2615,28 @@ export function FormProyekTab({
         </DialogContent>
       </Dialog>
 
-      {/* Dialog: tambah section */}
-      <Dialog
-        open={!!addSectionTabId}
-        onOpenChange={(v) => {
-          if (!v) {
-            setAddSectionTabId(null);
-            setNewSectionPerPaket(false);
-          }
-        }}
-      >
+      {/* Dialog: tambah tab / bagian */}
+      <Dialog open={!!tambah} onOpenChange={(v) => !v && tutupTambah()}>
         <DialogContent onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
-            <DialogTitle>Tambah Bagian Baru</DialogTitle>
+            <DialogTitle>{tambah?.tabId ? "Tambah bagian" : "Tambah tab"}</DialogTitle>
           </DialogHeader>
           <div className="py-2 space-y-2">
-            <Label htmlFor="section-dialog-nama">Nama bagian</Label>
+            <Label htmlFor="tambah-nama">Nama {tambah?.tabId ? "bagian" : "tab"}</Label>
             <Input
-              id="section-dialog-nama"
+              id="tambah-nama"
               autoFocus
-              value={newSectionLabel}
-              onChange={(e) => setNewSectionLabel(e.target.value)}
-              placeholder="Contoh: Kelengkapan Proyek"
-              onKeyDown={(e) => e.key === "Enter" && submitAddSection()}
+              value={namaBaru}
+              onChange={(e) => setNamaBaru(e.target.value)}
+              placeholder={tambah?.tabId ? "Contoh: Kelengkapan proyek" : "Contoh: Manfaat Proyek"}
+              onKeyDown={(e) => e.key === "Enter" && submitTambah()}
             />
-            {templateTabs.find((t) => t.id === addSectionTabId)?.key === "pemaketan" && (
+            {!tambah?.tabId && (
+              <p className="text-xs text-muted-foreground">
+                Tab baru ada di urutan terakhir dan bisa dipindah lewat panel kanan.
+              </p>
+            )}
+            {!!tambah?.tabId && templateTabs.find((t) => t.id === tambah.tabId)?.key === "pemaketan" && (
               <div className="space-y-1.5 pt-2">
                 <Label>Diisi</Label>
                 <div className="grid grid-cols-2 gap-2">
@@ -2506,13 +2658,10 @@ export function FormProyekTab({
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setAddSectionTabId(null)}>
+            <Button variant="outline" onClick={tutupTambah}>
               Batal
             </Button>
-            <Button
-              disabled={!newSectionLabel.trim() || saving}
-              onClick={submitAddSection}
-            >
+            <Button disabled={!namaBaru.trim() || saving} onClick={submitTambah}>
               {saving && <Loader2 size={14} className="mr-2 animate-spin" />}
               Tambah
             </Button>
@@ -2568,7 +2717,7 @@ export function FormProyekTab({
             <AlertDialogTitle>Hapus &quot;{deleteTarget?.label}&quot;?</AlertDialogTitle>
             <AlertDialogDescription>
               {deleteTarget?.type === "section"
-                ? "Seluruh item di dalam bagian ini akan ikut terhapus. Tindakan ini tidak bisa dibatalkan."
+                ? "Semua isian di dalam bagian ini ikut terhapus. Tindakan ini tidak bisa dibatalkan."
                 : deleteTarget?.turunan
                   ? `${deleteTarget.turunan} kolom tambahannya ikut terhapus. Tindakan ini tidak bisa dibatalkan.`
                   : "Tindakan ini tidak bisa dibatalkan."}

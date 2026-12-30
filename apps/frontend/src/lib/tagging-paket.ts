@@ -1,6 +1,6 @@
 import type { FormItemNode, FormTabNode } from "@/components/proyek/proyek-form-dialog";
 import type { Proyek } from "@/types";
-import { fromFormValueRows } from "@/components/proyek/paket-template";
+import { fromFormValueRows, type FormValuesMap } from "@/components/proyek/paket-template";
 import { rowsForItem, sumberField, useSourceData } from "./option-sources";
 
 /**
@@ -50,7 +50,9 @@ const itemTagging = (tabs: FormTabNode[] | undefined) =>
 export function useTaggingProyek(
   tabs: FormTabNode[] | undefined,
   nilai: (key: string) => unknown,
-  kegiatanId?: string | null,
+  kegiatanId: string | null | undefined,
+  // Isian proyek: nama pilihan yang ditambah sendiri ada di rinciannya.
+  isian: FormValuesMap,
 ): TaggingProyek {
   const items = itemTagging(tabs);
   const data = useSourceData(items.map(({ item }) => sumberField(item)));
@@ -70,7 +72,8 @@ export function useTaggingProyek(
       for (const x of (Array.isArray(v) ? v : [v]).map(String))
         tambah(
           x,
-          item.options.find((o) => o.value === x && !item.optionSource)?.label ??
+          isian[item.key]?.rincian?.[x]?.nama ??
+            item.options.find((o) => o.value === x && !item.optionSource)?.label ??
             rows?.find((r) => r.value === x)?.label ??
             x,
         );

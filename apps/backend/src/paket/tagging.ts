@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { strictEqual, deepStrictEqual } from 'assert';
-import { storedValue } from '../common/form-value-rows';
+import { pilihanTambahan, storedValue } from '../common/form-value-rows';
 import type { FormValueDto } from '../proyek/dto/preview-skor.dto';
 
 /**
@@ -72,12 +72,23 @@ export const nilaiProyek =
       ? (proyek as Record<string, unknown>)[key]
       : formValues?.find((f) => f.key === key)?.value;
 
-type BarisNilai = Parameters<typeof storedValue>[0] & { item: { key: string } };
+type BarisNilai = Parameters<typeof storedValue>[0] & { item: { key: string }; rincian?: unknown };
 export const isianTersimpan = (rows: BarisNilai[]) =>
   rows.map((r) => ({
     key: r.item.key,
     // Centang tunggal tanpa pilihan: keberadaan barisnya = dicentang.
     value: storedValue(r) ?? (r.item.fieldType === 'CHECKBOX' ? true : undefined),
+    rincian: r.rincian,
+  }));
+
+/** Nama pilihan yang ditambah sendiri di proyek ikut jadi label field-nya. */
+export const denganTambahan = <T extends Pick<FieldTagging, 'key' | 'options'>>(
+  fields: T[],
+  isian: { key: string; rincian?: unknown }[] | undefined,
+): T[] =>
+  fields.map((f) => ({
+    ...f,
+    options: [...f.options, ...pilihanTambahan(isian?.find((i) => i.key === f.key)?.rincian)],
   }));
 
 /** Label kode tagging, mis. "PKPN: Giant Sea Wall". */
@@ -196,5 +207,12 @@ if (require.main === module) {
   deepStrictEqual(p.paketTagDasar, ['sumber|s1']);
   deepStrictEqual(p.paketTagTematik, ['pkpnId|p1', 'fkb|', 'taggingDinamis|t']);
   strictEqual(pilihanTagging(fields, () => null).paketTagTematik.length, 0);
+  // Pilihan tambahan sendiri: labelnya dari rincian proyek, keterangan bukan nama.
+  const [masalah, , , , sumber] = denganTambahan(fields, [
+    { key: 'pokokPermasalahan', rincian: { 'x-1': { nama: 'Suplai air berkurang' } } },
+    { key: 'sumber', rincian: { s1: { ket: 'Masterplan 2024' } } },
+  ]);
+  deepStrictEqual(masalah.options, [{ value: 'x-1', label: 'Suplai air berkurang' }]);
+  deepStrictEqual(sumber.options, []);
   console.log('tagging OK');
 }

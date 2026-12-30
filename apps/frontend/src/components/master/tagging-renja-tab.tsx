@@ -25,13 +25,21 @@ import api from "@/lib/api";
 interface Item {
   id: string;
   name: string;
+  /** Hanya master yang urutannya diatur admin (Sumber Usulan Proyek). */
+  urutan?: number;
 }
 
 export function useFlatMaster(endpoint: string, label: string) {
   const [data, setData] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<Item | "new" | null>(null);
-  const { register, handleSubmit, reset, formState } = useForm<{ name: string }>();
+  const { register, handleSubmit, reset, formState } = useForm<{ name: string; urutan?: string }>();
+  const berurut = data.some((d) => d.urutan != null);
+  // Nomor urut kosong tidak dikirim: data baru masuk paling bawah.
+  const isian = (name: string, urutan?: string) => ({
+    name,
+    ...(berurut && Number(urutan) > 0 && { urutan: Math.round(Number(urutan)) }),
+  });
 
   const fetchAll = async () => {
     setLoading(true);
@@ -51,19 +59,19 @@ export function useFlatMaster(endpoint: string, label: string) {
 
   const openAdd = () => {
     setForm("new");
-    reset({ name: "" });
+    reset({ name: "", urutan: "" });
   };
   const openEdit = (item: Item) => {
     setForm(item);
-    reset({ name: item.name });
+    reset({ name: item.name, urutan: String(item.urutan ?? "") });
   };
-  const submit = async (data: { name: string }) => {
+  const submit = async (v: { name: string; urutan?: string }) => {
     try {
       if (form !== "new" && form) {
-        await api.patch(`${endpoint}/${form.id}`, data);
+        await api.patch(`${endpoint}/${form.id}`, isian(v.name, v.urutan));
         toast.success(`${label} diperbarui`);
       } else {
-        await api.post(endpoint, data);
+        await api.post(endpoint, isian(v.name, v.urutan));
         toast.success(`${label} ditambahkan`);
       }
       setForm(null);
@@ -90,10 +98,10 @@ export function useFlatMaster(endpoint: string, label: string) {
       const existing = data.find((d) => d.name.toLowerCase() === name.toLowerCase());
       try {
         if (existing) {
-          await api.patch(`${endpoint}/${existing.id}`, { name });
+          await api.patch(`${endpoint}/${existing.id}`, isian(name, row.urutan));
           updated++;
         } else {
-          await api.post(endpoint, { name });
+          await api.post(endpoint, isian(name, row.urutan));
           created++;
         }
       } catch {
@@ -106,6 +114,7 @@ export function useFlatMaster(endpoint: string, label: string) {
 
   return {
     data,
+    berurut,
     loading,
     form,
     register,
@@ -134,6 +143,9 @@ export function FlatMasterTable({
         data={m.data}
         loading={m.loading}
         columns={[
+          ...(m.berurut
+            ? [{ key: "urutan", label: "Urutan", importInfo: { contoh: 1, keterangan: "Urutan tampil di form." } }]
+            : []),
           {
             key: "name",
             label: "Nama",
@@ -161,6 +173,19 @@ export function FlatMasterTable({
               </Label>
               <Input className="h-10" {...m.register("name", { required: true })} />
             </div>
+            {m.berurut && (
+              <div className="space-y-2">
+                <Label htmlFor="urutan-master">Urutan</Label>
+                <Input
+                  id="urutan-master"
+                  type="number"
+                  min={1}
+                  className="h-10"
+                  placeholder="Kosongkan untuk paling bawah"
+                  {...m.register("urutan")}
+                />
+              </div>
+            )}
             <DialogFooter className="pt-3">
               <Button type="button" variant="outline" onClick={m.close}>
                 Batal

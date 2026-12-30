@@ -23,6 +23,10 @@ export const LEBAR_ISIAN = {
 } as const;
 export type LebarIsian = keyof typeof LEBAR_ISIAN;
 export const GRID_FORM = "grid grid-cols-1 gap-3 sm:grid-cols-12";
+/** Isian lanjutan, di bawah induknya. */
+export const KELAS_LANJUTAN = "col-span-full border-l-2 border-primary/30 pl-4";
+/** Isi tab menjorok sejajar judulnya; tab yang isinya tabel selebar form. */
+export const jorokTab = (key: string) => (key === "kinerja" ? "" : "pl-12");
 
 const TIPE_PENUH = new Set(["FIELDBOX", "UPLOAD", "CHECKBOX"]);
 

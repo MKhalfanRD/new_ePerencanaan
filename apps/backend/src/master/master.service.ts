@@ -13,6 +13,14 @@ import {
   KEY_PROYEK_PEMAKETAN,
   pastikanPemaketan,
 } from './pemaketan-baku';
+import {
+  asalTerapkan,
+  kunciUnik,
+  rencanaTerapkan,
+  ringkasTerapkan,
+  terapkanKe,
+  type JenisTerapkan,
+} from './terapkan';
 
 /** Kolom & relasi tabel Proyek: key isian bawaan, tidak boleh dipakai isian buatan admin. */
 const KOLOM_PROYEK = new Set(
@@ -22,6 +30,14 @@ const KOLOM_PROYEK = new Set(
 const isianBawaan = (key: string) =>
   KOLOM_PROYEK.has(key) || KEY_PER_PAKET.has(key) || KEY_PROYEK_PEMAKETAN.has(key);
 const AWALAN_TAB_ADMIN = 'tab-';
+/** Kolom JSON: null = dikosongkan (Prisma menolak null polos). */
+const jsonAtauKosong = (v: any) => (v === null ? Prisma.DbNull : v);
+
+/** Isian (dan pilihan) yang ikut hilang kalau sesuatu di form dihapus. */
+type Dampak = [
+  item: Prisma.FormItemWhereInput,
+  pilihan?: (Prisma.ProyekFormValueWhereInput & Prisma.PaketFormValueWhereInput)[],
+];
 
 export interface KategoriPaketInput {
   kegiatanId?: string;
@@ -164,8 +180,9 @@ export class MasterService {
 
   /** Tree lengkap template 1 kegiatan. Dibuat otomatis kalau belum ada
    * supaya kanvas Master Data selalu punya sesuatu untuk diedit. Dengan
-   * activeOnly=true, tab/section/item/opsi yang nonaktif dibuang — ini yang
-   * dipakai form Proyek untuk merender dirinya. */
+   * activeOnly=true, tab/section/item yang nonaktif dibuang — ini yang
+   * dipakai form Proyek untuk merender dirinya. Opsi nonaktif tetap ikut
+   * (isActive false) supaya jawaban lama yang memakainya masih terbaca. */
   async getFormTemplate(kegiatanId: string, activeOnly = false) {
     let template = await this.prisma.formTemplate.findUnique({
       where: { kegiatanId },
@@ -196,12 +213,7 @@ export class MasterService {
             .filter((s) => s.isActive)
             .map((s) => ({
               ...s,
-              items: s.items
-                .filter((i) => i.isActive)
-                .map((i) => ({
-                  ...i,
-                  options: i.options.filter((o) => o.isActive),
-                })),
+              items: s.items.filter((i) => i.isActive),
             })),
         })),
     };
@@ -223,10 +235,10 @@ export class MasterService {
       where: { kegiatanId: dto.kegiatanId },
       include: { tabs: { select: { key: true, order: true } } },
     });
-    const dasar = AWALAN_TAB_ADMIN + label.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
-    const ada = new Set(template.tabs.map((t) => t.key));
-    let key = dasar;
-    for (let n = 2; ada.has(key); n++) key = `${dasar}-${n}`;
+    const key = kunciUnik(
+      AWALAN_TAB_ADMIN + label.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40),
+      new Set(template.tabs.map((t) => t.key)),
+    );
     return this.prisma.formTab.create({
       data: {
         templateId: template.id,
@@ -266,21 +278,34 @@ export class MasterService {
 
   async createFormSection(dto: any) {
     // Bagian baru di urutan paling bawah tab-nya (lihat createFormItem).
-    const terakhir = await this.prisma.formSection.aggregate({
+    const ada = await this.prisma.formSection.findMany({
       where: { tabId: dto.tabId },
-      _max: { order: true },
+      select: { key: true, order: true },
     });
     return this.prisma.formSection.create({
       data: {
         tabId: dto.tabId,
-        key: dto.key,
+        key: kunciUnik(String(dto.key).slice(0, 45), new Set(ada.map((s) => s.key))),
         label: dto.label,
-        order: dto.order ?? (terakhir._max.order ?? -1) + 1,
+        order: dto.order ?? Math.max(-1, ...ada.map((s) => s.order)) + 1,
         perPaket: dto.perPaket ?? false,
       },
     });
   }
-  updateFormSection(id: string, dto: any) {
+  async updateFormSection(id: string, dto: any) {
+    if (dto.perPaket !== undefined) {
+      const { perPaket } = await this.prisma.formSection.findUniqueOrThrow({
+        where: { id },
+        select: { perPaket: true },
+      });
+      // Jawaban per proyek dan per paket disimpan terpisah.
+      if (perPaket !== dto.perPaket)
+        await this.cegahJawabanHilang(
+          (n) =>
+            `Isian di bagian ini sudah dijawab di ${n} proyek, jadi tempat mengisinya tidak bisa diganti`,
+          { sectionId: id },
+        );
+    }
     return this.prisma.formSection.update({
       where: { id },
       data: {
@@ -297,11 +322,14 @@ export class MasterService {
    * yang sudah dijawab tidak boleh dihapus atau ditimpa. */
   private async cegahJawabanHilang(
     pesan: (jumlahProyek: number) => string,
-    item: Prisma.FormItemWhereInput,
-    pilihan: (Prisma.ProyekFormValueWhereInput & Prisma.PaketFormValueWhereInput)[] = [],
+    ...dampak: Dampak
   ) {
+    const n = await this.jumlahJawaban(...dampak);
+    if (n) throw new BadRequestException(pesan(n));
+  }
+  private jumlahJawaban(...[item, pilihan = []]: Dampak) {
     const formValues = { some: { OR: [{ item }, ...pilihan] } };
-    const n = await this.prisma.proyek.count({
+    return this.prisma.proyek.count({
       where: {
         OR: [
           { formValues },
@@ -310,7 +338,16 @@ export class MasterService {
         ],
       },
     });
-    if (n) throw new BadRequestException(pesan(n));
+  }
+  /** Berapa proyek yang jawabannya ikut hilang kalau ini dihapus. */
+  async jumlahDijawab(jenis: string, id: string) {
+    const dampak: Dampak =
+      jenis === 'pilihan'
+        ? (await this.dampakPilihan(id)).dampak
+        : jenis === 'bagian'
+          ? [{ sectionId: id }]
+          : [{ id: { in: [id, ...(await this.kolomTambahan(id))] } }];
+    return { proyek: await this.jumlahJawaban(...dampak) };
   }
   async deleteFormSection(id: string) {
     const items = await this.prisma.formItem.findMany({
@@ -380,7 +417,7 @@ export class MasterService {
     return this.prisma.formItem.create({
       data: {
         sectionId: dto.sectionId,
-        key: await this.keyUnik(dto.sectionId, dto.key),
+        key: await this.keyUnik(dto.sectionId, String(dto.key).slice(0, 45)),
         label: dto.label,
         fieldType: dto.fieldType,
         order: dto.order ?? (terakhir._max.order ?? -1) + 1,
@@ -448,7 +485,30 @@ export class MasterService {
   }
 
   async updateFormItem(id: string, dto: any) {
-    if (dto.sectionId) await this.pindahBagian(id, dto.sectionId);
+    if (dto.fieldType !== undefined || dto.optionSource !== undefined) {
+      const lama = await this.prisma.formItem.findUniqueOrThrow({ where: { id } });
+      const baru = { fieldType: lama.fieldType, optionSource: lama.optionSource, ...dto };
+      const teks = (t: string) => t === 'TEXT' || t === 'FIELDBOX';
+      if (
+        (baru.fieldType !== lama.fieldType && !(teks(baru.fieldType) && teks(lama.fieldType))) ||
+        baru.optionSource !== lama.optionSource
+      )
+        await this.cegahJawabanHilang(
+          (n) =>
+            `"${lama.label}" sudah dijawab di ${n} proyek, jadi jenis dan asal pilihannya tidak bisa diganti. Sembunyikan isian ini, lalu buat isian baru`,
+          { id },
+        );
+    }
+    if (dto.conditionItemId) {
+      const induk = await this.prisma.formItem.findFirst({
+        where: { key: dto.conditionItemId, section: { items: { some: { id } } } },
+        select: { id: true },
+      });
+      if (!induk || induk.id === id || (await this.kolomTambahan(id)).includes(induk.id))
+        throw new BadRequestException(
+          'Syarat tampil harus memakai isian lain di bagian yang sama, bukan isian lanjutannya sendiri',
+        );
+    }
     return this.prisma.formItem.update({
       where: { id },
       data: {
@@ -468,9 +528,9 @@ export class MasterService {
         optionParentKey: dto.optionParentKey,
         tambahSendiri: dto.tambahSendiri,
         lampiran: dto.lampiran,
-        rasio: dto.rasio,
-        indikator: dto.indikator,
-        subLabels: dto.subLabels,
+        rasio: jsonAtauKosong(dto.rasio),
+        indikator: jsonAtauKosong(dto.indikator),
+        subLabels: jsonAtauKosong(dto.subLabels),
       },
     });
   }
@@ -489,17 +549,19 @@ export class MasterService {
   }
 
   async createFormItemOption(dto: any) {
-    // Pilihan baru di urutan paling bawah (lihat createFormItem).
-    const terakhir = await this.prisma.formItemOption.aggregate({
+    // Pilihan baru di urutan paling bawah (lihat createFormItem). `value` =
+    // yang disimpan di jawaban, jadi tidak boleh kembar walau namanya sama
+    // dengan nama lama pilihan yang sudah diganti.
+    const ada = await this.prisma.formItemOption.findMany({
       where: { itemId: dto.itemId },
-      _max: { order: true },
+      select: { value: true, order: true },
     });
     return this.prisma.formItemOption.create({
       data: {
         itemId: dto.itemId,
-        value: dto.value,
+        value: kunciUnik(dto.value, new Set(ada.map((o) => o.value))),
         label: dto.label,
-        order: dto.order ?? (terakhir._max.order ?? -1) + 1,
+        order: dto.order ?? Math.max(-1, ...ada.map((o) => o.order)) + 1,
         score: dto.score,
         bobot: dto.bobot,
       },
@@ -518,9 +580,9 @@ export class MasterService {
       },
     });
   }
-  // Hapus pilihan manual -> kolom tambahan pilihan itu ikut terhapus (kalau
-  // kolom itu juga milik pilihan lain, pilihan ini saja yang dilepas).
-  async deleteFormItemOption(id: string) {
+  /** Hapus pilihan -> isian lanjutannya ikut terhapus (kalau isian itu juga
+   * milik pilihan lain, pilihan ini saja yang dilepas). */
+  private async dampakPilihan(id: string) {
     const opt = await this.prisma.formItemOption.findUniqueOrThrow({
       where: { id },
       select: { value: true, label: true, itemId: true, item: { select: { key: true, sectionId: true } } },
@@ -530,34 +592,107 @@ export class MasterService {
       select: { id: true, conditionValue: true },
     });
     const hapus: string[] = [];
-    const ubah: Prisma.PrismaPromise<unknown>[] = [];
+    const lepas: { id: string; conditionValue: string }[] = [];
     for (const a of anak) {
       const nilai = nilaiKondisi(a.conditionValue);
       if (!nilai.includes(opt.value)) continue;
       const sisa = nilai.filter((v) => v !== opt.value);
-      if (sisa.length) {
-        ubah.push(
-          this.prisma.formItem.update({
-            where: { id: a.id },
-            data: { conditionValue: JSON.stringify(sisa) },
-          }),
-        );
-      } else {
-        hapus.push(a.id, ...(await this.kolomTambahan(a.id)));
-      }
+      if (sisa.length) lepas.push({ id: a.id, conditionValue: JSON.stringify(sisa) });
+      else hapus.push(a.id, ...(await this.kolomTambahan(a.id)));
     }
-    await this.cegahJawabanHilang(
-      (n) => `Pilihan "${opt.label}" sudah dipakai di ${n} proyek, jadi tidak bisa dihapus`,
+    const dampak: Dampak = [
       { id: { in: hapus } },
       // Pilih satu = optionId, centang = daftar nilai (JSON).
       [{ optionId: id }, { itemId: opt.itemId, valueText: { contains: JSON.stringify(opt.value) } }],
+    ];
+    return { label: opt.label, hapus, lepas, dampak };
+  }
+  async deleteFormItemOption(id: string) {
+    const { label, hapus, lepas, dampak } = await this.dampakPilihan(id);
+    await this.cegahJawabanHilang(
+      (n) =>
+        `Pilihan "${label}" sudah dipakai di ${n} proyek, jadi tidak bisa dihapus. Sembunyikan saja supaya tidak ditawarkan lagi`,
+      ...dampak,
     );
     await this.prisma.$transaction([
-      ...ubah,
+      ...lepas.map(({ id, conditionValue }) =>
+        this.prisma.formItem.update({ where: { id }, data: { conditionValue } }),
+      ),
       this.prisma.formItem.deleteMany({ where: { id: { in: hapus } } }),
       this.prisma.formItemOption.delete({ where: { id } }),
     ]);
     return { message: 'Opsi dihapus' };
+  }
+
+  /** Urutan tab, bagian, isian, atau pilihan sekaligus. `pindah` = satu isian
+   * yang sekalian dipindah ke bagian lain. */
+  async urutkanForm(dto: {
+    jenis: string;
+    ids: string[];
+    pindah?: { id: string; sectionId: string };
+  }) {
+    const tabel = new Map<string, { updateMany: (a: any) => Prisma.PrismaPromise<unknown> }>([
+      ['tab', this.prisma.formTab],
+      ['bagian', this.prisma.formSection],
+      ['isian', this.prisma.formItem],
+      ['pilihan', this.prisma.formItemOption],
+    ]).get(dto.jenis);
+    if (!tabel || !Array.isArray(dto.ids)) throw new BadRequestException('Urutan tidak valid');
+    if (dto.pindah) await this.pindahBagian(dto.pindah.id, dto.pindah.sectionId);
+    await this.prisma.$transaction(
+      dto.ids.map((id, order) => tabel.updateMany({ where: { id }, data: { order } })),
+    );
+    return { message: 'Urutan disimpan' };
+  }
+
+  // ===== Terapkan ke kegiatan lain (lihat terapkan.ts) =====
+  private async sumberTerapkan(jenis: JenisTerapkan, id: string) {
+    const isi = { some: { id } };
+    const tabs =
+      jenis === 'tab'
+        ? isi
+        : { some: { sections: jenis === 'bagian' ? isi : { some: { items: isi } } } };
+    const template = await this.prisma.formTemplate.findFirst({
+      where: { tabs },
+      include: this.formTemplateInclude,
+    });
+    const asal = template && asalTerapkan(template.tabs, jenis, id);
+    if (!asal) throw new NotFoundException('Yang mau diterapkan sudah tidak ada. Muat ulang halaman');
+    return { asal, kegiatanId: template.kegiatanId };
+  }
+  /** Kegiatan lain yang sudah punya form, dan apa yang akan terjadi di sana. */
+  async daftarTerapkan(jenis: JenisTerapkan, id: string) {
+    const { asal, kegiatanId } = await this.sumberTerapkan(jenis, id);
+    const lain = await this.prisma.formTemplate.findMany({
+      where: { kegiatanId: { not: kegiatanId }, tabs: { some: {} } },
+      include: this.formTemplateInclude,
+      orderBy: { kegiatan: { code: 'asc' } },
+    });
+    return lain.map((t) => ({
+      kegiatanId: t.kegiatanId,
+      ...ringkasTerapkan(rencanaTerapkan(asal, t.tabs)),
+    }));
+  }
+  async terapkanForm(dto: {
+    jenis: JenisTerapkan;
+    id: string;
+    kegiatanIds: string[];
+    samakanPilihan?: boolean;
+  }) {
+    const { asal, kegiatanId } = await this.sumberTerapkan(dto.jenis, dto.id);
+    const tujuan = await this.prisma.formTemplate.findMany({
+      where: { kegiatanId: { in: dto.kegiatanIds ?? [], not: kegiatanId }, tabs: { some: {} } },
+      include: this.formTemplateInclude,
+    });
+    if (!tujuan.length) throw new BadRequestException('Pilih minimal satu kegiatan');
+    // Semua kegiatan berhasil, atau tidak ada yang berubah.
+    await this.prisma.$transaction(
+      async (tx) => {
+        for (const t of tujuan) await terapkanKe(tx, asal, t, !!dto.samakanPilihan);
+      },
+      { timeout: 60_000 },
+    );
+    return { message: `Diterapkan ke ${tujuan.length} kegiatan` };
   }
 
   /** Duplikat seluruh tab/section/item/opsi kegiatan sumber ke kegiatan
@@ -570,7 +705,7 @@ export class MasterService {
       include: this.formTemplateInclude,
     });
     if (!source) {
-      throw new BadRequestException('Template kegiatan sumber belum ada');
+      throw new BadRequestException('Kegiatan itu belum punya Form Proyek');
     }
     await this.cegahJawabanHilang(
       (n) =>

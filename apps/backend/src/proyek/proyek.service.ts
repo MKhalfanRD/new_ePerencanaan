@@ -206,7 +206,8 @@ const scoringTabInclude = Prisma.validator<Prisma.FormTabInclude>()({
     include: {
       items: {
         where: { isActive: true },
-        include: { options: { where: { isActive: true } } },
+        // Opsi yang disembunyikan ikut: jawaban lama tetap tersambung ke opsinya.
+        include: { options: true },
       },
     },
   },
@@ -382,7 +383,7 @@ export class ProyekService {
           options: i.options.map((o) => ({
             value: o.value,
             score: i.lampiran && !berlampiran.has(`${i.key}|${o.value}`) ? 0 : o.score,
-            isActive: true,
+            isActive: o.isActive,
           })),
         })),
     }));

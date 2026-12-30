@@ -834,6 +834,37 @@ export class MasterController {
     return this.masterService.deleteFormItemOption(id);
   }
 
+  @UseGuards(RolesGuard)
+  @Roles('ADMINISTRATOR')
+  @Patch('form-urutan')
+  urutkanForm(@Body() dto: any) {
+    return this.masterService.urutkanForm(dto);
+  }
+
+  @ApiOperation({ summary: 'Jumlah proyek yang jawabannya hilang kalau bagian/isian/pilihan ini dihapus' })
+  @UseGuards(RolesGuard)
+  @Roles('ADMINISTRATOR')
+  @Get('form-jawaban/:jenis/:id')
+  jumlahDijawab(@Param('jenis') jenis: string, @Param('id') id: string) {
+    return this.masterService.jumlahDijawab(jenis, id);
+  }
+
+  @ApiOperation({ summary: 'Yang akan terjadi di tiap kegiatan kalau isian/bagian/tab ini diterapkan' })
+  @UseGuards(RolesGuard)
+  @Roles('ADMINISTRATOR')
+  @Get('form-terapkan/:jenis/:id')
+  daftarTerapkan(@Param('jenis') jenis: any, @Param('id') id: string) {
+    return this.masterService.daftarTerapkan(jenis, id);
+  }
+
+  @ApiOperation({ summary: 'Samakan pengaturan isian/bagian/tab di form kegiatan lain' })
+  @UseGuards(RolesGuard)
+  @Roles('ADMINISTRATOR')
+  @Post('form-terapkan')
+  terapkanForm(@Body() dto: any) {
+    return this.masterService.terapkanForm(dto);
+  }
+
   @ApiOperation({
     summary: 'Duplikat seluruh template form (tab/section/item/opsi) dari kegiatan lain',
   })

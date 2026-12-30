@@ -1,12 +1,14 @@
 "use client";
 
 import { angkaIndikator, hitungIndikator, pengembanganDiProyek, type IsianIndikator, type PaketIndikator } from "@/lib/indikator";
+import { NamaIsian } from "@/components/master/nama-isian";
 import { cn } from "@/lib/utils";
 import { AngkaInput } from "./paket-dialog";
 import type { FormValuesMap } from "./paket-template";
 import type { FormItemNode } from "./proyek-form-dialog";
 
-const KOLOM = "sm:grid-cols-[minmax(0,1fr)_9.5rem_9.5rem_8.5rem]";
+const KOLOM =
+  "sm:grid-cols-[minmax(9rem,1fr)_minmax(6.5rem,9.5rem)_minmax(6.5rem,9.5rem)_minmax(5.5rem,8.5rem)]";
 
 /** Input angka dengan satuan terkunci di kanan. */
 export function InputSatuan({
@@ -26,13 +28,15 @@ export function InputSatuan({
   );
 }
 
-/** Tab Aset dan Kinerja: Eksisting (proyek) + Pengembangan (paket) = Total, per bagian. */
+/** Tab Aset dan Kinerja: Eksisting (proyek) + Dari paket = Total, per bagian. */
 export function TabelIndikator({
   items,
   nilai,
   onChange,
   paket,
   sorot,
+  keterangan,
+  baris,
 }: {
   items: FormItemNode[];
   nilai: FormValuesMap;
@@ -40,6 +44,9 @@ export function TabelIndikator({
   paket: PaketIndikator[];
   /** Key kolom wajib yang disorot. */
   sorot?: string | null;
+  /** Halaman Form Proyek: teks kecil di bawah nama, dan pembungkus tiap baris. */
+  keterangan?: (item: FormItemNode) => string;
+  baris?: (item: FormItemNode, kelas: string, isi: React.ReactNode) => React.ReactNode;
 }) {
   const judul = "text-[11px] text-muted-foreground sm:hidden";
   return (
@@ -47,7 +54,7 @@ export function TabelIndikator({
       <div className={cn("hidden gap-3 border-b bg-muted/50 px-3 py-2 text-xs font-semibold text-muted-foreground sm:grid", KOLOM)}>
         <span>Indikator</span>
         <span>Eksisting</span>
-        <span>Pengembangan</span>
+        <span className="text-right">Dari paket</span>
         <span className="text-right">Total</span>
       </div>
       {items.map((item) => {
@@ -60,20 +67,14 @@ export function TabelIndikator({
         const manual = pengembanganDiProyek(cfg);
         const rincian = h.dariPaket.map((p) => `${p.name} ${angkaIndikator(p.nilai)}`).join(" + ");
         const angka = (v: number | null) => (v == null ? "–" : `${angkaIndikator(v)} ${cfg?.satuan ?? ""}`.trim());
-        return (
-          <div
-            key={item.id}
-            data-item-key={item.key}
-            className={cn(
-              "grid grid-cols-2 items-start gap-x-3 gap-y-2 border-b px-3 py-2.5 text-xs last:border-b-0",
-              KOLOM,
-              sorot === item.key && "sorot-kolom",
-            )}
-          >
-            <div className="col-span-2 min-w-0 sm:col-span-1 sm:pt-2">
-              {item.label}
+        const kelas = cn("grid grid-cols-2 items-start gap-x-3 gap-y-2 px-3 py-2.5 text-xs", KOLOM);
+        const isi = (
+          <>
+            <div className={cn("col-span-2 min-w-0 sm:col-span-1", !keterangan && "sm:pt-2")}>
+              <NamaIsian item={item} />
               {item.required && <span className="text-destructive"> *</span>}
-              {cfg?.turun && <span className="block text-[11px] text-muted-foreground">Pengembangan mengurangi eksisting</span>}
+              {keterangan && <span className="block text-[11px] text-muted-foreground">{keterangan(item)}</span>}
+              {cfg?.turun && <span className="block text-[11px] text-muted-foreground">Angka dari paket mengurangi eksisting</span>}
             </div>
             <div className="min-w-0 space-y-1">
               <p className={judul}>Eksisting</p>
@@ -88,11 +89,11 @@ export function TabelIndikator({
                 />
               )}
             </div>
-            <div className="min-w-0 space-y-1">
-              <p className={judul}>Pengembangan</p>
+            <div className="min-w-0 space-y-1 sm:text-right">
+              <p className={judul}>Dari paket</p>
               {manual ? (
                 <InputSatuan
-                  aria-label={`Pengembangan ${item.label}`}
+                  aria-label={`Tambahan ${item.label}`}
                   satuan={cfg?.satuan}
                   value={pgb}
                   onChange={(v) => ubah(eks ?? null, v ?? null)}
@@ -100,11 +101,15 @@ export function TabelIndikator({
               ) : (
                 <p className="font-medium tabular-nums sm:pt-2">{angka(h.pengembangan)}</p>
               )}
-              {!!cfg?.kategori?.length && (
-                <p className="break-words text-[11px] text-muted-foreground">
-                  {rincian ? (manual ? `Acuan paket: ${rincian}` : `Dari ${rincian}`) : "Belum diisi di paket"}
-                </p>
-              )}
+              <p className="break-words text-[11px] text-muted-foreground">
+                {!cfg?.kategori?.length
+                  ? "Diisi di proyek"
+                  : rincian
+                    ? manual
+                      ? `Acuan paket: ${rincian}`
+                      : `Dari ${rincian}`
+                    : "Belum diisi di paket"}
+              </p>
             </div>
             <div className="col-span-2 flex items-baseline justify-between gap-2 sm:col-span-1 sm:block sm:pt-2 sm:text-right">
               <span className={judul}>Total</span>
@@ -112,6 +117,17 @@ export function TabelIndikator({
                 {angka(h.total)}
               </span>
             </div>
+          </>
+        );
+        return baris ? (
+          baris(item, kelas, isi)
+        ) : (
+          <div
+            key={item.id}
+            data-item-key={item.key}
+            className={cn("border-b last:border-b-0", kelas, sorot === item.key && "sorot-kolom")}
+          >
+            {isi}
           </div>
         );
       })}

@@ -23,3 +23,15 @@ export function kondisiTerpenuhi(
   const nilai = Array.isArray(raw) ? raw : [raw];
   return nilai.some((v) => v != null && v !== "" && target.includes(String(v)));
 }
+
+/** Isian lanjutan tepat di bawah induknya; urutan lainnya tetap. Yang tidak
+ * `tampil` hilang bersama isian lanjutannya. */
+export function urutPohon<T extends { key: string; conditionItemId?: string | null }>(
+  items: T[],
+  tampil: (i: T) => boolean = () => true,
+) {
+  const keys = new Set(items.map((i) => i.key));
+  const cabang = (i: T): T[] =>
+    tampil(i) ? [i, ...items.filter((x) => x.conditionItemId === i.key).flatMap(cabang)] : [];
+  return items.filter((i) => !i.conditionItemId || !keys.has(i.conditionItemId)).flatMap(cabang);
+}

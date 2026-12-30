@@ -1,9 +1,11 @@
 "use client";
 
 import React from "react";
+import { ChevronDown } from "lucide-react";
 import type { FieldControlValue } from "@/components/master/field-control";
+import { NamaIsian } from "@/components/master/nama-isian";
 import { Label } from "@/components/ui/label";
-import { petunjukDiBawah } from "@/lib/form-item-width";
+import { petunjukPilih } from "@/lib/form-item-width";
 import type { KategoriPaket, PaketRingkas } from "@/lib/form-score";
 import type { Komponen, Paket, RincianPilihan, RO } from "@/types";
 import type { FormItemNode, FormTabNode } from "./proyek-form-dialog";
@@ -283,46 +285,44 @@ export function fromFormValueRows(
 export function PaketLabel({ item, htmlFor }: { item: FormItemNode; htmlFor?: string }) {
   return (
     <Label className="text-xs" htmlFor={htmlFor}>
-      {item.label}
+      <NamaIsian item={item} />
       {isRequiredPaketItem(item) && <span className="text-destructive"> *</span>}
     </Label>
   );
 }
 
-// Contoh tampilan field inti di kanvas admin (kontrol aslinya butuh data
-// proyek/master, jadi cukup bentuknya).
-const CONTOH: Record<string, string[]> = {
-  paketSatker: ["Pilih satker"],
-  paketName: ["Nama paket"],
-  paketKategori: ["Kategori kegiatan ini · Utama / Pendukung"],
-  paketRo: ["KRO", "RO"],
-  paketLokasiRo: ["Pilih provinsi (bisa lebih dari satu)"],
-  paketIndikatorRo: ["Indikator RO", "Satuan"],
-  paketTahun: ["Tahun mulai", "Tahun selesai"],
-  paketAlokasi: ["Per tahun: komponen utama/pendukung", "Vol RO", "Vol IRO", "Sumber dana"],
-  paketLokasi: ["Sama dengan lokasi proyek? Ya / Tidak (peta)"],
-  paketTagMasalah: ["Centang dari Pokok Permasalahan yang diisi di proyek"],
-  paketTagDokumen: ["Centang dari dokumen di tab Riwayat dan Kesiapan Pekerjaan"],
-  paketTagDasar: ["Centang dari isian Dasar Pelaksanaan proyek"],
-  paketTagTematik: ["Centang dari isian Tematik proyek (RPJMN, RENJA, PKPN, SIPRO, dll.)"],
-  saldoVolumeRo: ["0", "Dipakai … · sisa …"],
-  saldoVolumeIro: ["0", "Dipakai … · sisa …"],
-  satkerBolehUbahPaket: ["Saklar ya / tidak"],
-  daftarPaket: ["Tabel paket: Satker · Nama paket · Tahun · Alokasi", "+ Tambah paket"],
+// Bentuk isian inti paket di halaman Form Proyek. Kontrol aslinya baru bisa
+// dipakai setelah ada proyek dan paketnya (paket-dialog.tsx).
+const CONTOH_PILIH: Record<string, string[]> = {
+  paketRo: ["Pilih KRO", "Pilih KRO dulu"],
+  paketIndikatorRo: ["Pilih RO dulu"],
+  paketTahun: ["Mulai", "Selesai"],
+  paketLokasiRo: ["Pilih provinsi"],
 };
-export function PemaketanBakuPreview({ item }: { item: FormItemNode }) {
-  const isi = [...(CONTOH[item.key] ?? [item.label])];
-  if (item.petunjuk && !petunjukDiBawah(item)) isi[0] = item.petunjuk;
+const CONTOH_ISI: Record<string, string> = {
+  paketAlokasi: "Komponen, volume, dan sumber dana tiap tahun",
+  paketLokasi: "Sama dengan lokasi proyek, atau lokasi sendiri",
+};
+export function ContohIsianPaket({ item }: { item: FormItemNode }) {
+  const pilih =
+    CONTOH_PILIH[item.key] ??
+    (["paketSatker", "paketKategori"].includes(item.key) ? [petunjukPilih(item)] : null);
+  const isi = pilih ?? [
+    item.key.startsWith("paketTag")
+      ? "Dicentang dari isian proyek"
+      : (CONTOH_ISI[item.key] ?? item.petunjuk ?? ""),
+  ];
   return (
     <div className="space-y-1.5">
       <PaketLabel item={item} />
       <div className="flex gap-2">
-        {isi.map((t) => (
+        {isi.map((teks) => (
           <div
-            key={t}
-            className="flex h-9 min-w-0 flex-1 items-center truncate rounded-md border border-dashed bg-muted/40 px-3 text-xs text-muted-foreground"
+            key={teks}
+            className="flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-input bg-background px-3 text-xs text-muted-foreground"
           >
-            {t}
+            <span className="truncate">{teks}</span>
+            {pilih && <ChevronDown size={14} className="shrink-0" aria-hidden />}
           </div>
         ))}
       </div>

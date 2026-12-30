@@ -125,7 +125,7 @@ export async function paketFormValueRows(
         { fieldType: 'INDIKATOR' },
       ],
     },
-    include: { options: { where: { isActive: true } } },
+    include: { options: true },
   });
   // Rincian pilihan cuma ada di isian proyek.
   return toFormValueRows(items, formValues.map((f) => ({ ...f, rincian: undefined })));

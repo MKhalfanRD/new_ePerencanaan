@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import api from "@/lib/api";
 import { subLabel } from "@/lib/option-sources";
+import { cn } from "@/lib/utils";
 import type { FieldControlItem, FieldControlValue } from "./field-control";
 
 /** Dokumen 1 pilihan: tersimpan (ada id), ditahan sampai proyek dibuat, atau sedang diunggah. */
@@ -19,14 +20,13 @@ export interface DokumenBaris {
 const TAUTAN = "rounded-sm text-sm font-medium text-primary-ink hover:underline focus-visible:outline-2 focus-visible:outline-ring";
 
 /**
- * Centang ber-pilihan yang bisa ditambah sendiri oleh pengisi
+ * Centang ber-pilihan. Bisa ditambah sendiri oleh pengisi
  * (item.tambahSendiri) dan/atau punya keterangan + dokumen per pilihan
  * (item.lampiran). Nama & keterangan disimpan per nilai pilihan di `rincian`,
  * dokumennya di dokumen_pendukung.barisId.
  */
 export function PilihanCentang({
   item,
-  preview,
   rows,
   value,
   onChange,
@@ -35,8 +35,6 @@ export function PilihanCentang({
   onRemoveUpload,
 }: {
   item: FieldControlItem;
-  /** Kanvas admin: bentuknya saja, tidak bisa diisi. */
-  preview: boolean;
   rows: { value: string; label: string }[];
   value?: FieldControlValue;
   onChange?: (patch: FieldControlValue) => void;
@@ -55,9 +53,7 @@ export function PilihanCentang({
       r.nama ? [{ value: id, label: r.nama, sendiri: true }] : [],
     ),
   ];
-  // Kanvas: pilihan pertama dicontohkan tercentang supaya kolomnya terlihat.
-  const tercentang = (id: string) =>
-    preview ? !!item.lampiran && id === rows[0]?.value : dipilih.includes(id);
+  const tercentang = (id: string) => dipilih.includes(id);
   const isiRincian = (id: string, patch: { nama?: string; ket?: string }) =>
     onChange?.({ rincian: { ...rincian, [id]: { ...rincian[id], ...patch } } });
 
@@ -124,7 +120,6 @@ export function PilihanCentang({
         <input
           type="file"
           className="sr-only"
-          disabled={preview}
           aria-label={`${subLabel(item, "dokumen")} ${r.label}`}
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
@@ -137,7 +132,13 @@ export function PilihanCentang({
   };
 
   return (
-    <div className="space-y-2.5 rounded-md border p-3">
+    <div
+      className={cn(
+        "space-y-2.5 rounded-md border p-3",
+        // Daftar panjang bergulir di kotaknya sendiri.
+        !item.lampiran && semua.length > 12 && "max-h-72 overflow-y-auto",
+      )}
+    >
       {semua.length === 0 && <p className="text-sm text-muted-foreground">Belum ada pilihan.</p>}
       {semua.map((r) => (
         <div key={r.value} className="space-y-2">
@@ -171,7 +172,6 @@ export function PilihanCentang({
                 <input
                   type="checkbox"
                   className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
-                  disabled={preview}
                   checked={tercentang(r.value)}
                   onChange={(e) =>
                     onChange?.({
@@ -213,7 +213,6 @@ export function PilihanCentang({
               <Input
                 className="h-9 text-sm"
                 maxLength={1000}
-                disabled={preview}
                 placeholder={subLabel(item, "keterangan")}
                 aria-label={`${subLabel(item, "keterangan")} ${r.label}`}
                 value={rincian[r.value]?.ket ?? ""}
@@ -229,7 +228,6 @@ export function PilihanCentang({
           <Input
             className="h-9 min-w-0 flex-1 text-sm"
             maxLength={255}
-            disabled={preview}
             placeholder={subLabel(item, "tambah")}
             aria-label={subLabel(item, "tambah")}
             value={baru}
@@ -246,7 +244,7 @@ export function PilihanCentang({
             type="button"
             variant="outline"
             className="h-9 shrink-0"
-            disabled={preview || !baru.trim()}
+            disabled={!baru.trim()}
             onClick={tambah}
           >
             Tambah

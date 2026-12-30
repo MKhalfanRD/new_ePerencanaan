@@ -9,7 +9,7 @@ import { fmtSkor, fmtRupiahRingkas, ringkasPaket, ringkasPerKategori } from "@/l
 import { isiRasio } from "./kategori-paket";
 import { ikonTab } from "@/lib/form-item-width";
 import { rowsForItem, useSourceData } from "@/lib/option-sources";
-import { angkaIndikator, hitungIndikator, indikatorTampil } from "@/lib/indikator";
+import { angkaIndikator, hitungIndikator, indikatorTampil, pengembanganDiProyek } from "@/lib/indikator";
 import { centangBanyak } from "@/components/master/field-control";
 import type { Proyek } from "@/types";
 import type { FormItemNode, FormTabNode } from "./proyek-form-dialog";
@@ -219,7 +219,7 @@ export function IsiUsulan({
     const s = item.indikator?.satuan ?? "";
     return [
       !item.indikator?.tanpaEksisting && `Eksisting ${h.eksisting == null ? "–" : angkaIndikator(h.eksisting)}`,
-      `Pengembangan ${h.pengembangan == null ? "–" : angkaIndikator(h.pengembangan)}`,
+      `${pengembanganDiProyek(item.indikator) ? "Tambahan" : "Dari paket"} ${h.pengembangan == null ? "–" : angkaIndikator(h.pengembangan)}`,
       `Total ${angkaIndikator(h.total)} ${s}`.trim(),
     ]
       .filter(Boolean)

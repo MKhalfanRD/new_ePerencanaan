@@ -35,7 +35,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { FieldControl, PetunjukBawah } from "@/components/master/field-control";
-import { GRID_FORM, kelasLebar, petunjukPilih } from "@/lib/form-item-width";
+import { kondisiTerpenuhi, urutPohon } from "@/lib/form-condition";
+import { GRID_FORM, KELAS_LANJUTAN, kelasLebar, petunjukPilih } from "@/lib/form-item-width";
 import { LokasiPeta } from "@/components/map/lokasi-peta";
 import { CascadingWilayah } from "@/components/map/cascading-wilayah";
 import { rowsForItem, useSourceData } from "@/lib/option-sources";
@@ -193,7 +194,7 @@ const LABEL_SUMBER: Record<SumberDana, string> = {
   kpbu: "KPBU",
 };
 
-const tanpaIndikator = (map: PaketIsian["formValues"], buang: FormItemNode[]) => {
+const tanpaIsian = (map: PaketIsian["formValues"], buang: FormItemNode[]) => {
   const keys = new Set(buang.map((i) => i.key));
   return Object.fromEntries(Object.entries(map).filter(([k]) => !keys.has(k)));
 };
@@ -202,7 +203,7 @@ export function PaketDialog({
   open,
   onClose,
   onSave,
-  sections,
+  sections: semuaBagian,
   value,
   kegiatanId,
   balaiId,
@@ -326,7 +327,7 @@ export function PaketDialog({
       : [];
 
   const sourceData = useSourceData(
-    sections.flatMap((s) =>
+    semuaBagian.flatMap((s) =>
       s.items
         .filter((i) => i.key === "paketKategori" || !PAKET_BAKU_KEYS.includes(i.key))
         .map((i) => i.optionSource),
@@ -353,12 +354,26 @@ export function PaketDialog({
       )
     )
       return;
-    setP((cur) => ({ ...cur, kategoriId: id, formValues: tanpaIndikator(cur.formValues, hilang) }));
+    setP((cur) => ({ ...cur, kategoriId: id, formValues: tanpaIsian(cur.formValues, hilang) }));
   };
   const nilaiDiPaket = (key: string) =>
     key === "paketRo" ? p.roId
     : key === "paketKategori" ? kategori?.kode
     : p.formValues[key]?.value;
+  // Isian lanjutan ada di bawah induknya, hanya kalau pilihannya cocok.
+  const sections = semuaBagian.map((s) => ({
+    ...s,
+    items: urutPohon(
+      s.items,
+      (i) =>
+        !i.conditionItemId || kondisiTerpenuhi(i.conditionValue, nilaiDiPaket(i.conditionItemId)),
+    ),
+  }));
+
+  const kelasIsian = (item: FormItemNode) =>
+    sections.some((s) => s.items.some((i) => i.key === item.conditionItemId))
+      ? KELAS_LANJUTAN
+      : kelasLebar(item);
 
   const status = statusSaldo(saldo, [
     ...paketLain,
@@ -950,10 +965,14 @@ export function PaketDialog({
       await onSave({
         ...p,
         alokasi: alokasiDalamRentang(p),
-        // Pemetaan kategori bisa diubah admin: isian yang tidak cocok lagi tidak dikirim.
-        formValues: kategoriList.length
-          ? tanpaIndikator(p.formValues, indikator.filter((i) => !indikatorCocok.includes(i)))
-          : p.formValues,
+        formValues: tanpaIsian(p.formValues, [
+          // Pemetaan kategori bisa diubah admin: isian yang tidak cocok lagi tidak dikirim.
+          ...(kategoriList.length ? indikator.filter((i) => !indikatorCocok.includes(i)) : []),
+          // Begitu juga isian lanjutan yang sedang tersembunyi.
+          ...semuaBagian
+            .flatMap((s) => s.items)
+            .filter((i) => !sections.some((s) => s.items.includes(i))),
+        ]),
       });
     } catch (err: any) {
       toast.error(err?.response?.data?.message || err?.message || "Gagal menyimpan paket", { duration: 8000 });
@@ -1042,14 +1061,13 @@ export function PaketDialog({
                 <div className={cn(GRID_FORM, "gap-4 p-4")}>
                   {s.items.map((item) =>
                     R[item.key] ? (
-                      <div key={item.id} className={cn("min-w-0 space-y-1.5", kelasLebar(item))}>
+                      <div key={item.id} className={cn("min-w-0 space-y-1.5", kelasIsian(item))}>
                         {R[item.key](item)}
                         <PetunjukBawah item={item} />
                       </div>
                     ) : item.fieldType === "UPLOAD" ? null : (
-                      <div key={item.id} className={cn("min-w-0 space-y-1.5", kelasLebar(item))}>
+                      <div key={item.id} className={cn("min-w-0 space-y-1.5", kelasIsian(item))}>
                         <FieldControl
-                          mode="fill"
                           item={item}
                           value={p.formValues[item.key]}
                           onChange={(patch) =>

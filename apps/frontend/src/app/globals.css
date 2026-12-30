@@ -191,6 +191,23 @@
   transform-origin: center;
   animation: peta-titik 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
 }
+/* Menyeret urutan (lib/seret.ts): garis tempat jatuh & nama yang dibawa. */
+[data-garis]::after {
+  content: "";
+  position: absolute;
+  z-index: 20;
+  border-radius: 99px;
+  background: var(--primary);
+  pointer-events: none;
+}
+[data-garis="atas"]::after { inset: var(--garis, -7px) 0 auto; height: 2px; }
+[data-garis="bawah"]::after { inset: auto 0 var(--garis, -7px); height: 2px; }
+[data-garis="kiri"]::after { inset: 0 auto 0 var(--garis, -7px); width: 2px; }
+[data-garis="kanan"]::after { inset: 0 var(--garis, -7px) 0 auto; width: 2px; }
+[data-diseret] { opacity: 0.4; }
+.bayangan-seret {
+  @apply pointer-events-none fixed top-0 left-0 z-50 max-w-72 truncate rounded-lg border border-primary bg-card px-3 py-1.5 text-sm font-medium shadow-lg;
+}
 @media (prefers-reduced-motion: reduce) {
   .grafik-lebar, .grafik-tinggi, .grafik-cincin, .peta-titik { animation: none; transition: none; }
 }

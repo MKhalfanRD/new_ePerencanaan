@@ -120,7 +120,7 @@ export interface RingkasPaket {
 export const SUMBER_RASIO: Record<string, string> = {
   A: "Total anggaran",
   B: "Total volume RO",
-  C: "Total volume Indikator RO",
+  C: "Total volume indikator RO",
 };
 export const OPERATOR_RASIO = ["<", "<=", ">", ">=", "="] as const;
 export const SIMBOL_OPERATOR: Record<string, string> = {
@@ -154,10 +154,18 @@ export interface KategoriPaket {
   kode: string;
   name: string;
   jenis: string; // UTAMA | PENDUKUNG
+  /** Hasilnya dokumen teknis: bisa dipilih di Tagging paket lain. */
+  dokumenTeknis?: boolean;
   raro: number | null;
   rairo: number | null;
   rroiro: number | null;
+  /** "miliar/Km" (skala anggaran per satuan) atau "Ha/Km". */
+  raroSatuan?: string | null;
+  rairoSatuan?: string | null;
+  rroiroSatuan?: string | null;
 }
+/** Kode tanpa kegiatannya, untuk layar yang kegiatannya sudah jelas: "7691.K.1" -> "K.1". */
+export const kodeKategori = (k: { kode: string; kegiatanId: string }) => k.kode.replace(`${k.kegiatanId}.`, "");
 export interface RingkasKategori {
   kategori: KategoriPaket;
   ringkas: RingkasPaket;
@@ -170,6 +178,28 @@ export interface PaketRingkas {
   volumeRo: number;
   satuanRo?: string | null;
   iro: { volume: number; satuan?: string | null }[];
+}
+export const fmtVolume = (n: number) => n.toLocaleString("id-ID", { maximumFractionDigits: 4 });
+/**
+ * Total semua paket berkategori Utama (volume: komponen utama saja). Satuan
+ * yang berbeda ditulis sendiri-sendiri, mis. "200 Km dan 2 Unit".
+ */
+export function totalProyek(paket: PaketRingkas[]) {
+  const utama = paket.filter((p) => p.kategori?.jenis === "UTAMA");
+  const volume = (xs: { volume: number; satuan?: string | null }[]) => {
+    const per = new Map<string, number>();
+    for (const x of xs) {
+      const s = x.satuan?.trim() ?? "";
+      if (x.volume) per.set(s, (per.get(s) ?? 0) + x.volume);
+    }
+    return new Intl.ListFormat("id").format([...per].map(([s, v]) => `${fmtVolume(v)} ${s}`.trim()));
+  };
+  const inti = utama.filter((p) => p.utama);
+  return {
+    anggaran: utama.reduce((s, p) => s + p.total, 0),
+    volumeRo: volume(inti.map((p) => ({ volume: p.volumeRo, satuan: p.satuanRo }))),
+    volumeIro: volume(inti.flatMap((p) => p.iro)),
+  };
 }
 /** A = anggaran SEMUA paket; B/C = volume RO/IRO paket berkomponen UTAMA. */
 export function ringkasPaket(paket: PaketRingkas[]): RingkasPaket {
@@ -201,15 +231,18 @@ export const STANDAR_KATEGORI: Record<string, "raro" | "rairo" | "rroiro"> = {
 };
 export const kunciStandar = (cfg: RasioConfig | null | undefined) =>
   STANDAR_KATEGORI[`${cfg?.pembilang}${cfg?.penyebut}`];
-/** Standar kategori utk rumus ini; rumus lain memakai standar di field. */
-export function standarRasio(
-  cfg: RasioConfig | null | undefined,
-  kategori: KategoriPaket,
-  standarField?: number | null,
-) {
-  const k = kunciStandar(cfg);
-  return k ? kategori[k] : (standarField ?? null);
+/** "miliar/L/detik" -> ["miliar", "L/detik"]; tanpa anggaran "m³/detik/Km" -> ["m³/detik", "Km"]. */
+export function pecahSatuan(teks: string | null | undefined, anggaran: boolean): [string, string] | null {
+  const t = teks?.trim() ?? "";
+  const i = anggaran ? t.indexOf("/") : t.lastIndexOf("/");
+  const [atas, bawah] = [t.slice(0, i).trim(), t.slice(i + 1).trim()];
+  return i > 0 && atas && bawah ? [atas, bawah] : null;
 }
+/** Satuan standar utk dibaca: "miliar/Km" -> "M/Km". */
+export const teksSatuanStandar = (satuan: [string, string] | null) =>
+  satuan ? `${SATUAN_RP[satuan[0]]?.ringkas ?? satuan[0]}/${satuan[1]}` : "";
+/** Standar apa adanya (tidak dibulatkan 2 angka seperti skor). */
+export const fmtStandar = (n: number) => n.toLocaleString("id-ID", { maximumFractionDigits: 6 });
 
 export function hitungRasio(cfg: RasioConfig | null | undefined, r: RingkasPaket) {
   if (!cfg?.pembilang || !cfg.penyebut) return null;
@@ -235,58 +268,62 @@ export function fmtRupiahRingkas(n: number) {
   return fmtSkor(n);
 }
 
+export interface FieldRasio {
+  id: string;
+  label: string;
+  score?: number | null;
+  thresholdValue?: number | null;
+  rasio?: RasioConfig | null;
+}
 /**
- * Teks rasio utk form: "3,6 M : 200 meter = 18 jt / meter" + status vs
- * standar. `pesan` terisi kalau belum bisa dihitung.
+ * Hasil 1 rasio untuk 1 kategori: "600 M : 100 Km" = "6 M/Km" terhadap standar
+ * "< 20 M/Km". `pesan` terisi kalau belum bisa dihitung; `lolos` null = belum
+ * bisa dinilai. Aturan sama dengan backend standarRasio() & porsiRasio().
  */
-export function teksRasio(
-  cfg: RasioConfig | null | undefined,
-  standar: number | null | undefined,
-  r: RingkasPaket,
-) {
-  const sat = SATUAN_RP[cfg?.satuan ?? "juta"] ?? SATUAN_RP.juta;
+export function hasilRasio({ rasio: cfg, thresholdValue }: FieldRasio, { kategori, ringkas: r }: RingkasKategori) {
+  const kunci = kunciStandar(cfg);
+  const anggaran = cfg?.pembilang === "A";
+  const satuan = kunci ? pecahSatuan(kategori[`${kunci}Satuan`], anggaran) : null;
+  const nilai = kunci ? kategori[kunci] : (thresholdValue ?? null);
+  const pakai = anggaran && satuan && satuan[0] in SATUAN_RP ? { ...cfg, satuan: satuan[0] } : cfg;
+  const skala = SATUAN_RP[pakai?.satuan ?? "juta"] ?? SATUAN_RP.juta;
+
+  const satuanDari = (h?: string) => (h === "B" ? r.satuanB : h === "C" ? r.satuanC : []);
   const unit = (h?: string) =>
-    h === "A" ? sat.ringkas
-    : h === "B" ? (r.satuanB[0] ?? "satuan RO")
-    : (r.satuanC[0] ?? "satuan IRO");
+    h === "A" ? skala.ringkas : (satuanDari(h)[0] ?? (h === "B" ? "satuan RO" : "satuan indikator RO"));
   const tampil = (h?: string) =>
-    h === "A" ? fmtRupiahRingkas(r.A)
-    : `${fmtSkor(h === "B" ? r.B : r.C)} ${unit(h)}`.trim();
-  const satuanHasil = `${unit(cfg?.pembilang)} / ${unit(cfg?.penyebut)}`;
-  const syarat =
-    standar != null
-      ? `${SIMBOL_OPERATOR[cfg?.operator ?? "<"] ?? "<"} ${fmtSkor(standar)} ${satuanHasil}`.trim()
-      : "";
-  const campur = (h?: string) =>
-    (h === "B" && r.satuanB.length > 1 && r.satuanB) ||
-    (h === "C" && r.satuanC.length > 1 && r.satuanC) ||
-    null;
-  const satuanCampur = campur(cfg?.pembilang) || campur(cfg?.penyebut);
-  if (!r.A && !r.B && !r.C)
-    return { syarat, pesan: "Belum ada data paket. Dihitung otomatis setelah paket diisi." };
-  if (satuanCampur)
-    return {
-      syarat,
-      pesan: `Volume memakai satuan berbeda (${satuanCampur.join(", ")}) sehingga tidak bisa dijumlah. Bobot rasio ini tidak masuk sampai satuannya seragam.`,
-    };
-  const v = hitungRasio(cfg, r);
+    h === "A"
+      ? fmtRupiahRingkas(r.A)
+      : `${fmtVolume(h === "B" ? r.B : r.C)} ${satuanDari(h)[0] ?? ""}`.trim();
+  const beda = [cfg?.pembilang, cfg?.penyebut].some((h, i) => {
+    const s = satuanDari(h)[0];
+    return !!s && !!satuan && s.toLowerCase() !== satuan[i].toLowerCase();
+  });
+  const standar =
+    nilai == null
+      ? undefined
+      : `${SIMBOL_OPERATOR[cfg?.operator ?? "<"] ?? "<"} ${fmtStandar(nilai)} ${
+          teksSatuanStandar(satuan) || `${unit(cfg?.pembilang)}/${unit(cfg?.penyebut)}`
+        }`;
+
+  const v = hitungRasio(pakai, r);
   if (v == null) {
-    const nol = [cfg?.pembilang, cfg?.penyebut].find(
-      (h) => (h === "A" ? r.A : h === "B" ? r.B : r.C) === 0,
-    );
+    const campur = [cfg?.pembilang, cfg?.penyebut].map(satuanDari).find((s) => s.length > 1);
+    const kosong = [cfg?.pembilang, cfg?.penyebut].find((h) => (h === "A" ? r.A : h === "B" ? r.B : r.C) === 0);
     return {
-      syarat,
-      pesan: `${SUMBER_RASIO[nol ?? ""] ?? "Angka rasio"} masih 0 — rasio dihitung setelah diisi di paket.`,
+      standar,
+      beda: false,
+      lolos: null,
+      pesan: campur
+        ? `Satuannya berbeda (${campur.join(", ")}), jadi tidak bisa dijumlahkan`
+        : `${SUMBER_RASIO[kosong ?? ""] ?? "Angkanya"} belum diisi di paket`,
     };
   }
-  const hasilAngka = cfg?.pembilang === "A" ? fmtRupiahRingkas(v * sat.skala) : fmtSkor(v);
-  const hasil =
-    cfg?.pembilang === "A"
-      ? `${hasilAngka} / ${unit(cfg?.penyebut)}`.trim()
-      : `${hasilAngka} ${satuanHasil}`.trim();
   return {
-    syarat,
-    teks: `${tampil(cfg?.pembilang)} : ${tampil(cfg?.penyebut)} = ${hasil}`,
-    terpenuhi: standar != null && bandingkan(v, cfg?.operator ?? "<", standar),
+    standar,
+    beda,
+    lolos: nilai == null || beda ? null : bandingkan(v, cfg?.operator ?? "<", nilai),
+    hitungan: `${tampil(cfg?.pembilang)} : ${tampil(cfg?.penyebut)}`,
+    hasil: `${anggaran ? fmtRupiahRingkas(v * skala.skala) : `${fmtSkor(v)} ${unit(cfg?.pembilang)}`}/${unit(cfg?.penyebut)}`,
   };
 }

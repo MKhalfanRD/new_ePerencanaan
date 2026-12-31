@@ -1,3 +1,4 @@
+import type { JejakPemeriksaan } from "@/lib/alur-status";
 import type { KategoriPaket } from "@/lib/form-score";
 
 export interface User {
@@ -18,37 +19,15 @@ export interface User {
   balaiKegiatanId?: string | null;
 }
 
-export interface KegiatanPrioritas {
-  id: string;
-  code: string;
-  name: string;
-  programPrioritas: {
-    id: string;
-    code: string;
-    name: string;
-    prioritasNasional: { id: string; code: string; name: string };
-  };
-}
-
-/** Tree PN > PP > KP lengkap dari satu request, dipakai untuk select
- * berjenjang (pilih PN dulu, lalu PP-nya, lalu KP-nya). */
-export interface PrioritasNasional {
-  id: string;
-  code: string;
-  name: string;
-  programPrioritas: {
-    id: string;
-    code: string;
-    name: string;
-    kegiatanPrioritas: { id: string; code: string; name: string }[];
-  }[];
-}
-
 /** Isian 1 FormItem (Form Proyek, Master Data) pada sebuah Proyek —
  * dicocokkan ke item/opsi lewat FormItem.key, lihat form-proyek-tab.tsx &
  * form-skor.ts di backend. */
-/** Per nilai pilihan centang: nama (pilihan tambahan sendiri) & keterangan. */
-export type RincianPilihan = Record<string, { nama?: string; ket?: string }>;
+/** Per nilai pilihan centang: nama (pilihan tambahan sendiri) & keterangan.
+ * Isian DAFTAR: per id baris, nama + isi tiap kolomnya (lib/daftar-isian.ts). */
+export type RincianPilihan = Record<
+  string,
+  { nama?: string; ket?: string; isi?: Record<string, string | number> }
+>;
 
 export interface ProyekFormValue {
   id: string;
@@ -110,6 +89,15 @@ export interface RO {
   indikatorRO?: IndikatorRO[];
 }
 
+/** RO di data paket: cukup untuk ditampilkan. */
+export interface RoRingkas {
+  id: string;
+  code: string;
+  name: string;
+  satuan?: { name: string } | null;
+  kro: { id: string; code: string; name: string; kegiatanId: string };
+}
+
 export interface IndikatorRO {
   id: string;
   nama: string;
@@ -135,8 +123,6 @@ export interface Paket {
   proyekId: string;
   kodePaket?: string;
   name: string;
-  roId: string;
-  ro: RO;
   satkerId?: string | null;
   satker?: { id: string; name: string } | null;
   kategoriId?: string | null;
@@ -146,16 +132,17 @@ export interface Paket {
   masaPelaksanaan?: "SINGLE_YEAR" | "MULTI_YEAR" | null;
   dokLingStatus?: string;
   lokasiRo?: string[];
-  // 1 Indikator RO per paket (volumenya per tahun di alokasi).
+  // RO & indikatornya dipilih per tahun (alokasi). Di sini hanya milik paket
+  // lama yang belum punya tahun.
+  roId?: string | null;
+  ro?: RoRingkas | null;
   indikatorRo?: {
-    id: string;
     indikatorRoId: string;
     satuan?: string | null;
-    indikatorRo?: IndikatorRO;
+    indikatorRo?: { nama: string };
   }[];
   tahunMulai?: number | null;
   tahunSelesai?: number | null;
-  lokasiSamaProyek?: boolean;
   provinceId?: string | null;
   provinceName?: string | null;
   cityId?: string | null;
@@ -180,7 +167,13 @@ export interface Alokasi {
   paketId: string;
   tahun: number;
   status: "RENCANA" | "REALISASI";
-  // Rincian per tahun: komponen tahun itu (volume di outputTarget/outcomeTarget).
+  // Rencana per tahun: RO, indikator, dan komponen tahun itu (volumenya di
+  // outputTarget/outcomeTarget).
+  roId?: string | null;
+  ro?: RoRingkas | null;
+  indikatorRoId?: string | null;
+  indikatorRo?: { id: string; nama: string } | null;
+  satuanIro?: string | null;
   komponenId?: string | null;
   komponen?: Komponen | null;
   rm: string;
@@ -195,30 +188,9 @@ export interface Alokasi {
   outcomeUnit?: string;
   catatan?: string;
   updatedAt: string;
-  lokasi: LokasiAlokasi[];
   // Hadir kalau di-include dari endpoint alokasi (bukan dari nested Proyek.paket[].alokasi)
   paket?: Paket;
 }
-
-export interface LokasiAlokasi {
-  id: string;
-  name?: string;
-  tipeKoordinat: "TITIK" | "GARIS" | "POLIGON";
-  latitude?: number;
-  longitude?: number;
-  coordinates?: number[][];
-  provinceId?: string;
-  provinceName?: string;
-  cityId?: string;
-  cityName?: string;
-  districtId?: string;
-  districtName?: string;
-  villageId?: string;
-  villageName?: string;
-  createdAt: string;
-}
-
-export type StatusKriteriaTeknis = "RENCANA" | "SUDAH_ADA" | "TIDAK_PERLU";
 
 export interface DokumenPendukung {
   id: string;
@@ -240,9 +212,6 @@ export interface Proyek {
   projectName: string;
   kewenangan: "PUSAT" | "DAERAH";
   status: "DRAFT" | "DIAJUKAN" | "DIPERIKSA" | "DIKEMBALIKAN" | "APPROVED";
-  // Pemaketan: saldo (kosong = tanpa batas) & izin satker ubah paket.
-  saldoVolumeRo?: string | null;
-  saldoVolumeIro?: string | null;
   satkerBolehUbahPaket?: boolean;
   catatan?: string;
   balai: Balai;
@@ -274,47 +243,12 @@ export interface Proyek {
   sumberUsulanLainnya?: string;
   justifikasiProyek?: string;
 
-  // === Riwayat & kesiapan pekerjaan === StudiLayak/DED/LARAP — angka tahun polos sesuai DB.xlsx
-  tahunStudiLayak?: number;
-  statusStudiLayak?: StatusKriteriaTeknis;
-  tahunDed?: number;
-  statusDed?: StatusKriteriaTeknis;
-  tahunLarap?: number;
-  statusLarap?: StatusKriteriaTeknis;
-  tahunDokumenLingkungan?: number;
-  statusDokumenLingkungan?: StatusKriteriaTeknis;
-
-  // === Tagging === RPJMN (PN>PP>KP), RENSTRA (SP/ISP, SK/ISK), RENJA (Tematik, PKPN)
-  kegiatanPrioritasId?: string;
-  kegiatanPrioritas?: KegiatanPrioritas;
-  pkpnId?: string;
-  pkpn?: { id: string; name: string };
-  indikatorSasaranProgramId?: string;
-  indikatorSasaranProgram?: {
-    id: string;
-    name: string;
-    satuan?: string;
-    sasaranProgram: { id: string; name: string };
-  };
-  indikatorSasaranKegiatanId?: string;
-  indikatorSasaranKegiatan?: {
-    id: string;
-    name: string;
-    satuan?: string;
-    sasaranKegiatan: { id: string; name: string };
-  };
-  tematikRenjaId?: string;
-  tematikRenja?: { id: string; name: string };
-  /** Penanda per tahun: daftar tahun yang dicentang. */
-  fkb: number[];
-  fkw: number[];
-  mpa: number[];
-  taggingDinamis: string[];
-
-  // === Dokumen pendukung & catatan ===
   dokumenPendukung?: DokumenPendukung[];
-  catatanPembina?: string;
-  catatanSspsda?: string;
+  /** Jejak pengajuan dan pemeriksaan, terbaru dulu. */
+  pemeriksaan?: JejakPemeriksaan[];
+  /** Catatan dari import Excel dan form lama; catatan baru ada di pemeriksaan. */
+  catatanPembina?: string | null;
+  catatanSspsda?: string | null;
 
   /** Skor MCA 0..1, dideteksi & dihitung otomatis oleh backend — TIDAK
    * pernah diisi manual dari form. */

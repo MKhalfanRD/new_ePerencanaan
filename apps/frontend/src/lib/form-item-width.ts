@@ -14,21 +14,23 @@ import {
 // Tata letak isian, dipakai form pengisi, dialog paket, dan kanvas Master
 // Data › Form Proyek supaya ketiganya selalu sama.
 
-/** Lebar isian (form_item.width) dalam satu baris form. */
+/** Lebar isian (form_item.width): `bagi` = berapa isian muat dalam satu baris. */
 export const LEBAR_ISIAN = {
-  FULL: { label: "Penuh", kelas: "col-span-full" },
-  HALF: { label: "Setengah", kelas: "sm:col-span-6" },
-  THIRD: { label: "Sepertiga", kelas: "sm:col-span-4" },
-  QUARTER: { label: "Seperempat", kelas: "sm:col-span-6 md:col-span-3" },
+  FULL: { label: "Penuh", bagi: 1, kelas: "col-span-full" },
+  HALF: { label: "Setengah", bagi: 2, kelas: "sm:col-span-6" },
+  THIRD: { label: "Sepertiga", bagi: 3, kelas: "sm:col-span-4" },
+  QUARTER: { label: "Seperempat", bagi: 4, kelas: "sm:col-span-6 md:col-span-3" },
+  // Enam sebaris baru muat angka rupiah panjang di layar lebar.
+  SIXTH: { label: "Seperenam", bagi: 6, kelas: "sm:col-span-4 lg:col-span-2" },
 } as const;
 export type LebarIsian = keyof typeof LEBAR_ISIAN;
 export const GRID_FORM = "grid grid-cols-1 gap-3 sm:grid-cols-12";
 /** Isian lanjutan, di bawah induknya. */
 export const KELAS_LANJUTAN = "col-span-full border-l-2 border-primary/30 pl-4";
 /** Isi tab menjorok sejajar judulnya; tab yang isinya tabel selebar form. */
-export const jorokTab = (key: string) => (key === "kinerja" ? "" : "pl-12");
+export const jorokTab = (key: string) => (key === "kinerja" ? "" : "sm:pl-12");
 
-const TIPE_PENUH = new Set(["FIELDBOX", "UPLOAD", "CHECKBOX"]);
+const TIPE_PENUH = new Set(["FIELDBOX", "UPLOAD", "CHECKBOX", "DAFTAR"]);
 
 /** Belum diatur admin: isian panjang selebar penuh, lainnya setengah. */
 export const lebarIsian = (item: { fieldType: string; width?: LebarIsian | null }): LebarIsian =>
@@ -50,26 +52,14 @@ export const petunjukPilih = (item: { label: string; petunjuk?: string | null })
 const BUKAN_KOTAK = new Set([
   "provinceId",
   "latitude",
-  "statusStudiLayak",
-  "statusDed",
-  "statusDokumenLingkungan",
-  "statusLarap",
   "kewenangan",
   "kebutuhanTanah",
-  "kegiatanPrioritasId",
-  "indikatorSasaranProgramId",
-  "indikatorSasaranKegiatanId",
-  "dokumenPendukung",
   "daftarPaket",
-  "paketRo",
-  "paketIndikatorRo",
-  "paketTahun",
-  "paketAlokasi",
   "paketLokasi",
 ]);
 /** Petunjuk tampil di bawah isian ini; isian lain di dalam kotaknya selama kosong. */
 export const petunjukDiBawah = (item: { key: string; fieldType: string }) =>
-  BUKAN_KOTAK.has(item.key) || item.fieldType === "CHECKBOX" || item.fieldType === "DATE";
+  BUKAN_KOTAK.has(item.key) || ["CHECKBOX", "DATE", "DAFTAR"].includes(item.fieldType);
 
 const IKON_TAB: Record<string, LucideIcon> = {
   dasar: ScrollText,

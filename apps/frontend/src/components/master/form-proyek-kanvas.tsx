@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { bagianPerTahun } from "@/components/proyek/paket-template";
 import { SectionHeader, type FormItemNode } from "@/components/proyek/proyek-form-dialog";
 import { TabelIndikator } from "@/components/proyek/tabel-indikator";
 import { nilaiKondisi } from "@/lib/form-condition";
@@ -260,6 +261,11 @@ export function FormProyekKanvas({ f, gambar, pilihanDari }: Props) {
                 </button>
               </Catatan>
             )}
+            {tab.key === "lokasi" && adaJudul && (
+              <p className="text-xs text-muted-foreground sm:pl-12">
+                Di form, tiap bagian tab ini jadi satu tombol, dan isinya tampil setelah tombolnya diklik.
+              </p>
+            )}
             {pemaketan && (
               <div className="pl-12">
                 <Segmen
@@ -394,6 +400,7 @@ function BagianForm({
   const [bukaSembunyi, setBukaSembunyi] = useState(false);
   const tab = f.tab!;
   const kinerja = tab.key === "kinerja";
+  const tahunan = bagianPerTahun(bagian);
   const jorok = jorokTab(tab.key);
   const dipilih = f.terpilih === bagian.id && !f.draf;
   const sembunyi = bagian.items.filter((i) => !aktif(i));
@@ -566,26 +573,36 @@ function BagianForm({
       </div>
 
       {isian.length > 0 && (
-        <div className={GRID_FORM}>
-          {isian.flatMap<React.ReactNode>((item) =>
-            item.fieldType !== "INDIKATOR"
-              ? kotak(item)
-              : // Indikator satu bagian = satu tabel, seperti di form.
-                item !== indikator[0]
-                ? []
-                : [
-                    <div key="indikator" className="col-span-full">
-                      <TabelIndikator
-                        items={indikator}
-                        nilai={{}}
-                        paket={[]}
-                        onChange={() => {}}
-                        keterangan={pengisi}
-                        baris={barisIndikator}
-                      />
-                    </div>,
-                  ],
+        <div className={cn(tahunan && "rounded-lg border p-3")}>
+          {tahunan && (
+            // Kepala kotak tahun, seperti di jendela paket.
+            <p className="mb-3 flex items-center gap-2 text-sm">
+              <span className="font-semibold">Pilih tahun</span>
+              <ChevronDown size={16} className="text-muted-foreground" aria-hidden />
+              <span className="ml-auto text-muted-foreground tabular-nums">Rp 0</span>
+            </p>
           )}
+          <div className={GRID_FORM}>
+            {isian.flatMap<React.ReactNode>((item) =>
+              item.fieldType !== "INDIKATOR"
+                ? kotak(item)
+                : // Indikator satu bagian = satu tabel, seperti di form.
+                  item !== indikator[0]
+                  ? []
+                  : [
+                      <div key="indikator" className="col-span-full">
+                        <TabelIndikator
+                          items={indikator}
+                          nilai={{}}
+                          paket={[]}
+                          onChange={() => {}}
+                          keterangan={pengisi}
+                          baris={barisIndikator}
+                        />
+                      </div>,
+                    ],
+            )}
+          </div>
         </div>
       )}
 
@@ -599,12 +616,16 @@ function BagianForm({
             <Plus size={14} aria-hidden /> Tambah indikator
           </button>
         )}
-        <TambahIsian
-          teks={kinerja ? "Isian lain" : "Tambah isian"}
-          jenis={jenisUntuk(tab.key).filter((j) => j !== "INDIKATOR")}
-          onPilih={tambah}
-          className={kinerja ? "font-normal text-muted-foreground" : undefined}
-        />
+        {tahunan ? (
+          <p className="text-xs text-muted-foreground">Kotak ini diulang untuk tiap tahun paket</p>
+        ) : (
+          <TambahIsian
+            teks={kinerja ? "Isian lain" : "Tambah isian"}
+            jenis={jenisUntuk(tab.key).filter((j) => j !== "INDIKATOR")}
+            onPilih={tambah}
+            className={kinerja ? "font-normal text-muted-foreground" : undefined}
+          />
+        )}
         {sembunyi.length > 0 && (
           <TombolSembunyi
             teks={`${sembunyi.length} isian`}

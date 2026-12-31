@@ -15,6 +15,6 @@ export const createRedisMock = (): MockRedis =>
     get: jest.fn().mockResolvedValue(null),
     set: jest.fn().mockResolvedValue(undefined),
     del: jest.fn().mockResolvedValue(undefined),
-    delByPrefix: jest.fn().mockResolvedValue(undefined),
-    setWithPrefix: jest.fn().mockResolvedValue(undefined),
+    versi: jest.fn().mockResolvedValue('0'),
+    gantiVersi: jest.fn().mockResolvedValue(undefined),
   }) as unknown as MockRedis;

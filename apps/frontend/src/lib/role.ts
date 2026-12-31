@@ -14,5 +14,9 @@ export const punyaRole = (
   if (!user) return false;
   // SUPER_ADMIN lolos semua, konsisten dengan RolesGuard.
   if (user.role === "SUPER_ADMIN") return true;
-  return kode.includes(user.role) || kode.includes(user.baseRole ?? "");
+  const efektif = user.baseRole || user.role;
+  // Pembina mengisi sekaligus memeriksa proyek di kegiatannya (izinRole).
+  return [user.role, efektif, ...(efektif === "PEMBINA" ? ["SATKER", "VERIFICATOR"] : [])].some((r) =>
+    kode.includes(r),
+  );
 };

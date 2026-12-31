@@ -44,6 +44,10 @@ function invalidateSatuanCache() {
 
 interface Props {
   value?: string | null;
+  /** Dipilih lewat namanya, untuk isian yang menyimpan nama satuan. */
+  nama?: string | null;
+  id?: string;
+  "aria-label"?: string;
   onChange: (satuanId: string, name: string) => void;
   placeholder?: string;
   className?: string;
@@ -53,6 +57,9 @@ interface Props {
  * form RO/Komponen/Indikator RO supaya format satuan konsisten antar form. */
 export function SatuanCombobox({
   value,
+  nama,
+  id,
+  "aria-label": ariaLabel,
   onChange,
   placeholder = "Pilih atau ketik satuan...",
   className,
@@ -66,7 +73,9 @@ export function SatuanCombobox({
     loadSatuan().then(setOptions);
   }, []);
 
-  const selected = options.find((o) => o.id === value);
+  const selected = nama
+    ? (options.find((o) => o.name.toLowerCase() === nama.toLowerCase()) ?? { id: "", name: nama })
+    : options.find((o) => o.id === value);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -106,6 +115,8 @@ export function SatuanCombobox({
           type="button"
           variant="outline"
           role="combobox"
+          id={id}
+          aria-label={ariaLabel}
           aria-expanded={open}
           className={cn(
             "h-9 w-full justify-between font-normal text-sm",
@@ -113,7 +124,7 @@ export function SatuanCombobox({
             className,
           )}
         >
-          {selected ? selected.name : placeholder}
+          <span className="truncate">{selected ? selected.name : placeholder}</span>
           <ChevronsUpDown className="size-3.5 opacity-50 shrink-0" />
         </Button>
       </PopoverTrigger>
@@ -141,7 +152,7 @@ export function SatuanCombobox({
                 size={12}
                 className={cn(
                   "shrink-0",
-                  o.id === value ? "opacity-100" : "opacity-0",
+                  o.id === selected?.id ? "opacity-100" : "opacity-0",
                 )}
               />
               {o.name}

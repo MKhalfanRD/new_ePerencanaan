@@ -10,6 +10,7 @@
 /** Role yang izinnya boleh dipinjam role turunan. */
 export const BASE_ROLES = [
   'ADMINISTRATOR',
+  'PEMBINA',
   'VERIFICATOR',
   'SATKER',
   'OPERATOR',
@@ -27,3 +28,10 @@ export const LINTAS_KEGIATAN = ['SUPER_ADMIN', 'ADMINISTRATOR'];
 /** Kode role yang dipakai untuk menentukan izin. */
 export const roleEfektif = (user: any): string | undefined =>
   user?.baseRole || user?.role;
+
+/** Semua kode izin satu akun. Pembina mengisi sekaligus memeriksa proyek di
+ * kegiatannya, jadi izinnya gabungan pengisi dan pemeriksa. */
+export const izinRole = (user: any): (string | undefined)[] => {
+  const efektif = roleEfektif(user);
+  return [user?.role, efektif, ...(efektif === 'PEMBINA' ? ['SATKER', 'VERIFICATOR'] : [])];
+};

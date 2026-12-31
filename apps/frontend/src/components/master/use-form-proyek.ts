@@ -9,12 +9,15 @@ import {
   Gauge,
   Hash,
   SquareCheck,
+  Table2,
   Type,
   Upload,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
+import { KOLOM_BAWAAN } from "@/lib/daftar-isian";
+import { bagianPerTahun } from "@/components/proyek/paket-template";
 import type {
   FormItemNode,
   FormItemOption,
@@ -50,6 +53,7 @@ export const JENIS_ISIAN: Record<string, { nama: string; contoh?: string; ikon: 
   DATE: { nama: "Tanggal", ikon: Calendar },
   DROPDOWN: { nama: "Pilih satu", contoh: "Daftar pilihan", ikon: CircleDot },
   CHECKBOX: { nama: "Centang", contoh: "Bisa lebih dari satu", ikon: SquareCheck },
+  DAFTAR: { nama: "Daftar", contoh: "Tabel beberapa baris", ikon: Table2 },
   UPLOAD: { nama: "Unggah dokumen", ikon: Upload },
   INDIKATOR: { nama: "Indikator", contoh: "Eksisting dan paket", ikon: Gauge },
   RASIO: { nama: "Rasio", contoh: "Dihitung otomatis", ikon: Calculator },
@@ -58,13 +62,15 @@ export const JENIS_ISIAN: Record<string, { nama: string; contoh?: string; ikon: 
 export const jenisUntuk = (tabKey: string, lanjutan = false) =>
   Object.keys(JENIS_ISIAN).filter(
     (j) =>
-      // Dokumen menempel ke proyek, bukan ke paket.
-      (j !== "UPLOAD" || tabKey !== "pemaketan") &&
+      // Dokumen dan daftar menempel ke proyek, bukan ke paket.
+      (!["UPLOAD", "DAFTAR"].includes(j) || tabKey !== "pemaketan") &&
       (j !== "INDIKATOR" || (tabKey === "kinerja" && !lanjutan)) &&
       (j !== "RASIO" || (tabKey === "valuasi" && !lanjutan)),
   );
-const BAWAAN: Record<string, Partial<FormItemNode>> = {
-  INDIKATOR: { width: "FULL", indikator: { satuan: "Unit", kategori: [], gabung: "JUMLAH" } },
+/** Isi awal jenis yang tidak bisa kosong. */
+export const BAWAAN: Record<string, Partial<FormItemNode>> = {
+  DAFTAR: { width: "FULL", konfig: { kolom: KOLOM_BAWAAN } },
+  INDIKATOR: { width: "FULL", indikator: { satuan: "", kategori: [], gabung: "JUMLAH" } },
   RASIO: {
     rasio: { pembilang: "A", penyebut: "B", operator: "<", satuan: "miliar" },
     thresholdValue: 0,
@@ -300,6 +306,12 @@ export function useFormProyek(kegiatanId: string) {
     const akhir = dekat.startsWith("akhir:");
     const l = letak(tabs, akhir ? dekat.slice(6) : dekat);
     if (!l || dekat === id) return;
+    const asal = letak(tabs, id);
+    if (jenis === "isian" && bagianPerTahun(asal!.bagian!) !== bagianPerTahun(l.bagian!)) {
+      const satu = bagianPerTahun(l.bagian!) ? l.bagian! : asal!.bagian!;
+      toast.info(`“${satu.label}” diulang untuk tiap tahun paket, jadi isiannya tetap`);
+      return;
+    }
     const ids = sedaftar(tabs, jenis, l)
       .map((x) => x.id)
       .filter((x) => x !== id);
@@ -317,7 +329,10 @@ export function useFormProyek(kegiatanId: string) {
     const terlihat = (x: { id: string; isActive?: boolean; perPaket?: boolean }) =>
       x.id === id || x.isActive !== false || jenis === "tab" || jenis === "pilihan";
     const kelompok = l.tab.sections.filter(
-      (b) => !!b.perPaket === !!l.bagian?.perPaket && (b.id === l.bagian?.id || terlihat(b)),
+      (b) =>
+        !!b.perPaket === !!l.bagian?.perPaket &&
+        (b.id === l.bagian?.id || terlihat(b)) &&
+        (jenis !== "isian" || bagianPerTahun(b) === bagianPerTahun(l.bagian!)),
     );
     const list = (jenis === "bagian" ? kelompok : sedaftar(tabs, jenis, l)).filter(terlihat);
     const sebelah = list[list.findIndex((x) => x.id === id) + arah];
@@ -357,9 +372,9 @@ export function useFormProyek(kegiatanId: string) {
     setDraf((kini) => (kini === d ? null : kini));
     if (!res) return;
     const { id, key } = res.data as { id: string; key: string };
-    // Pilih satu/centang langsung menunggu pilihannya diketik.
+    // Pilih satu/centang langsung menunggu pilihannya diketik, daftar kolomnya.
     fokus.current =
-      d.jenis === "isian" && ["DROPDOWN", "CHECKBOX"].includes(d.fieldType)
+      d.jenis === "isian" && ["DROPDOWN", "CHECKBOX", "DAFTAR"].includes(d.fieldType)
         ? `pilihan-${id}`
         : `pegangan-${id}`;
     if (d.jenis === "tab") setTabKey(key);

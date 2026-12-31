@@ -37,8 +37,8 @@ export class PaketController {
   })
   @Roles('SATKER', 'VERIFICATOR', 'ADMINISTRATOR')
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.paketService.findOne(id);
+  findOne(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.paketService.findOne(id, user);
   }
 
   @ApiOperation({ summary: 'Edit paket' })

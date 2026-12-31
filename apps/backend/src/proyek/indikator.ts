@@ -4,18 +4,19 @@ import { strictEqual } from 'assert';
 import type { FormValueDto } from './dto/preview-skor.dto';
 
 /**
- * Field INDIKATOR (tab Aset dan Kinerja): volume pengembangan diisi di PAKET
- * (angka, paket_form_value), proyek mengisi [eksisting, pengembangan]
- * (proyek_form_value). Pengembangan proyek hanya terpakai untuk indikator yang
- * tidak dijumlah dari paket. Penjumlahannya di frontend lib/indikator.ts.
+ * Field INDIKATOR (tab Aset dan Kinerja): angkanya diisi di PAKET (angka,
+ * paket_form_value), proyek mengisi [eksisting, tambahan] (proyek_form_value).
+ * Tambahan proyek hanya terpakai untuk indikator yang tidak diambil dari
+ * paket. Totalnya dihitung di frontend lib/indikator.ts.
  */
 export interface KonfigIndikator {
   satuan?: string;
   /** Kode Kategori Paket yang mengisi indikator ini; kosong = diisi di proyek saja. */
   kategori?: string[];
-  gabung?: 'JUMLAH' | 'PROYEK';
+  /** AKHIR = totalnya nilai dari paket paling akhir; PROYEK = tambahannya diketik di proyek. */
+  gabung?: 'JUMLAH' | 'AKHIR' | 'PROYEK';
   tanpaEksisting?: boolean;
-  /** Pengembangan mengurangi eksisting (mis. luas terdampak banjir). */
+  /** Angka dari paket mengurangi eksisting (mis. luas terdampak banjir). */
   turun?: boolean;
 }
 
@@ -64,7 +65,7 @@ export async function cekIndikatorProyek(
   for (const i of await indikatorAktif(tx, kegiatanId)) {
     const v = isian.get(i.key);
     if (v != null && !isianProyekSah(v))
-      throw new BadRequestException(`${i.label}: eksisting dan pengembangan harus angka 0 atau lebih`);
+      throw new BadRequestException(`${i.label}: eksisting dan tambahan harus angka 0 atau lebih`);
   }
 }
 
@@ -74,7 +75,7 @@ export interface PaketSkor {
   nilai: Record<string, unknown>;
 }
 /**
- * Bagian (0..1) KELOMPOK indikator yang tercapai = ada pengembangan > 0.
+ * Bagian (0..1) KELOMPOK indikator yang tercapai = ada angka > 0 dari paket.
  * Hanya kelompok yang cocok dengan kategori paket UTAMA; indikator tanpa
  * kategori tidak ikut.
  */
@@ -101,14 +102,14 @@ export function porsiKelompok(
   return tercapai.length / dinilai.length;
 }
 
-/** Teks riwayat, mis. "Eksisting 20 Km · Pengembangan 5 Km" atau "6 Km". */
+/** Teks riwayat, mis. "Eksisting 20 Km · Tambahan 5 Km" atau "6 Km". */
 export function teksIndikator(cfg: KonfigIndikator | null | undefined, v: unknown): string {
   const teks = (n: unknown) =>
     `${Number(n).toLocaleString('id-ID', { maximumFractionDigits: 4 })} ${cfg?.satuan ?? ''}`.trim();
   if (!Array.isArray(v)) return v == null ? '' : teks(v);
   return [
     v[0] != null && `Eksisting ${teks(v[0])}`,
-    v[1] != null && `Pengembangan ${teks(v[1])}`,
+    v[1] != null && `Tambahan ${teks(v[1])}`,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -118,19 +119,20 @@ export function teksIndikator(cfg: KonfigIndikator | null | undefined, v: unknow
 if (require.main === module) {
   strictEqual(isianProyekSah([20, null]), true);
   for (const x of [[1], [1, 'a'], [-1, 0], [NaN, 0], 5, 'x']) strictEqual(isianProyekSah(x), false);
-  strictEqual(teksIndikator({ satuan: 'Km' }, [20, 5.5]), 'Eksisting 20 Km · Pengembangan 5,5 Km');
-  strictEqual(teksIndikator({ satuan: 'Km' }, [null, 5]), 'Pengembangan 5 Km');
+  strictEqual(teksIndikator({ satuan: 'Km' }, [20, 5.5]), 'Eksisting 20 Km · Tambahan 5,5 Km');
+  strictEqual(teksIndikator({ satuan: '' }, [null, 5]), 'Tambahan 5');
   strictEqual(teksIndikator({ satuan: 'Km' }, 6), '6 Km');
   const kel = [
     [{ key: 'primer', indikator: { kategori: ['K.3'] } }, { key: 'sekunder', indikator: { kategori: ['K.3'] } }],
     [{ key: 'efisiensi', indikator: { kategori: ['K.3'], gabung: 'PROYEK' as const } }],
-    [{ key: 'ip', indikator: { kategori: ['K.3'], gabung: 'PROYEK' as const } }],
+    [{ key: 'ip', indikator: { kategori: ['K.3'], gabung: 'AKHIR' as const } }],
     [{ key: 'luasBaku', indikator: { kategori: [] } }],
     [{ key: 'bendung', indikator: { kategori: ['K.5'] } }],
   ];
   const pk = (kode: string, jenis: string, nilai: Record<string, unknown>) => ({ kategori: { kode, jenis }, nilai });
   const isian = (k: string) => (k === 'efisiensi' ? [60, 10] : null);
-  strictEqual(porsiKelompok(kel, [pk('K.3', 'UTAMA', { primer: 6.5, ip: 9 })], isian), 2 / 3);
+  strictEqual(porsiKelompok(kel, [pk('K.3', 'UTAMA', { primer: 6.5 })], isian), 2 / 3);
+  strictEqual(porsiKelompok(kel, [pk('K.3', 'UTAMA', { primer: 6.5, ip: 9 })], isian), 1);
   strictEqual(porsiKelompok(kel, [pk('K.3', 'UTAMA', {}), pk('K.5', 'PENDUKUNG', { bendung: 1 })], isian), 1 / 3);
   strictEqual(porsiKelompok(kel, [pk('K.5', 'PENDUKUNG', { bendung: 1 })], isian), 0);
   strictEqual(porsiKelompok(kel, [], isian), 0);

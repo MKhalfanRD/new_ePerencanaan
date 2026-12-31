@@ -8,6 +8,7 @@ import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto, SetUserStatusDto } from './dto/update-user.dto';
+import { roleEfektif } from '../auth/role';
 
 const userSelect = {
   id: true,
@@ -60,9 +61,15 @@ export class UsersService {
     return user;
   }
 
-  /** Satker harus milik balai akun; tanpa balai = tanpa satker (akun pusat). */
-  private async unitAkun(balaiId: number | null | undefined, satkerId: string | null | undefined) {
-    if (!balaiId) return { balaiId: null, satkerId: null };
+  /** Satker harus milik balai akun; tanpa balai = tanpa satker (akun pusat).
+   * Pembina menangani semua balai di kegiatannya, jadi selalu tanpa balai. */
+  private async unitAkun(
+    role: { code: string; baseRole: string | null } | null,
+    balaiId: number | null | undefined,
+    satkerId: string | null | undefined,
+  ) {
+    if (!balaiId || roleEfektif({ role: role?.code, baseRole: role?.baseRole }) === 'PEMBINA')
+      return { balaiId: null, satkerId: null };
     if (!satkerId) return { balaiId, satkerId: null };
     const s = await this.prisma.satker.findUnique({ where: { id: satkerId } });
     if (!s || s.balaiId !== balaiId)
@@ -97,7 +104,7 @@ export class UsersService {
         email: dto.email,
         nip: dto.nip,
         phone: dto.phone,
-        ...(await this.unitAkun(dto.balaiId, dto.satkerId)),
+        ...(await this.unitAkun(role, dto.balaiId, dto.satkerId)),
         roleId: role.id,
       },
       select: userSelect,
@@ -111,27 +118,24 @@ export class UsersService {
       throw new NotFoundException('User tidak ditemukan');
     }
 
+    const role = await this.prisma.role.findUnique({
+      where: dto.roleCode ? { code: dto.roleCode } : { id: user.roleId ?? '' },
+    });
+    if (dto.roleCode && !role) throw new BadRequestException('Role tidak ditemukan');
+
     const data: any = {
+      roleId: role?.id,
       name: dto.name ?? user.name,
       email: dto.email ?? user.email,
       nip: dto.nip ?? user.nip,
       phone: dto.phone ?? user.phone,
       // null dari form = dikosongkan (akun pusat / tanpa satker).
       ...(await this.unitAkun(
+        role,
         dto.balaiId !== undefined ? dto.balaiId : user.balaiId,
         dto.satkerId !== undefined ? dto.satkerId : user.satkerId,
       )),
     };
-
-    if (dto.roleCode) {
-      const role = await this.prisma.role.findUnique({
-        where: { code: dto.roleCode },
-      });
-      if (!role) {
-        throw new BadRequestException('Role tidak ditemukan');
-      }
-      data.roleId = role.id;
-    }
 
     if (dto.password) {
       data.passwordHash = await bcrypt.hash(dto.password, 10);

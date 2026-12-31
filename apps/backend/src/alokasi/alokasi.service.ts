@@ -4,7 +4,6 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { cekSaldoKegiatan } from '../saldo-kegiatan/saldo';
 import { cekBolehUbah } from '../proyek/alur-status';
 import { RedisService } from '../redis/redis.service';
 import {
@@ -30,19 +29,6 @@ export class AlokasiService {
     );
   }
 
-  // Proyek list/detail di-cache di Redis (proyek.service.ts). Semua
-  // mutasi di sini menembus paket->proyek, tapi service ini sebelumnya
-  // TIDAK PERNAH invalidasi cache itu — jadi setelah tambah/edit alokasi
-  // atau lokasi, popup sukses muncul & DB benar berubah, tapi tabel/detail
-  // proyek masih menampilkan data lama sampai TTL cache habis (60 detik
-  // untuk list, 300 detik untuk detail). Ini akar dari beberapa keluhan
-  // yang kelihatannya beda-beda: "alokasi baru tidak muncul", "nilai yang
-  // sudah diedit tidak berubah", "harus tunggu beberapa detik".
-  private async invalidateProyek(proyekId: string) {
-    await this.redis.del(`proyek:${proyekId}`);
-    await this.redis.delByPrefix('proyek:list:');
-  }
-
   async create(dto: CreateAlokasiDto) {
     const paket = await this.prisma.paket.findUnique({
       where: { id: dto.paketId },
@@ -66,12 +52,7 @@ export class AlokasiService {
       );
     }
 
-    // ponytail: di luar transaksi (kunci saldo tidak menahan balapan) — endpoint
-    // lama, form memakai /paket. Bungkus $transaction kalau dipakai lagi.
-    if (dto.status === 'RENCANA') {
-      cekBolehUbah(paket.proyek.status);
-      await cekSaldoKegiatan(this.prisma, paket.proyek.kegiatanId, [], [dto]);
-    }
+    if (dto.status === 'RENCANA') cekBolehUbah(paket.proyek.status);
 
     const pairedStatus = dto.status === 'RENCANA' ? 'REALISASI' : 'RENCANA';
 
@@ -129,7 +110,7 @@ export class AlokasiService {
       });
     }
 
-    await this.invalidateProyek(paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     return created;
   }
 
@@ -160,14 +141,10 @@ export class AlokasiService {
   async update(id: string, dto: UpdateAlokasiDto, user: any) {
     const alokasi = await this.prisma.alokasi.findUnique({
       where: { id },
-      include: { paket: { select: { proyekId: true, proyek: { select: { kegiatanId: true, status: true } } } } },
+      include: { paket: { select: { proyekId: true, proyek: { select: { status: true } } } } },
     });
     if (!alokasi) throw new NotFoundException('Alokasi tidak ditemukan');
     if (alokasi.status === 'RENCANA') cekBolehUbah(alokasi.paket.proyek.status);
-    if (alokasi.status === 'RENCANA')
-      await cekSaldoKegiatan(this.prisma, alokasi.paket.proyek.kegiatanId, [alokasi], [
-        { ...alokasi, ...Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined)) },
-      ]);
 
     // Simpan histori sebelum update
     await this.prisma.historiAlokasi.create({
@@ -222,7 +199,7 @@ export class AlokasiService {
       },
     });
 
-    await this.invalidateProyek(alokasi.paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     return updated;
   }
 
@@ -234,7 +211,7 @@ export class AlokasiService {
     if (!alokasi) throw new NotFoundException('Alokasi tidak ditemukan');
     if (alokasi.status === 'RENCANA') cekBolehUbah(alokasi.paket.proyek.status);
     await this.prisma.alokasi.delete({ where: { id } });
-    await this.invalidateProyek(alokasi.paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     return { message: 'Alokasi berhasil dihapus' };
   }
 
@@ -269,7 +246,7 @@ export class AlokasiService {
       },
     });
 
-    await this.invalidateProyek(alokasi.paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     return created;
   }
 
@@ -306,7 +283,7 @@ export class AlokasiService {
       },
     });
 
-    await this.invalidateProyek(lokasi.alokasi.paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     return updated;
   }
 
@@ -319,7 +296,7 @@ export class AlokasiService {
     });
     if (!lokasi) throw new NotFoundException('Lokasi tidak ditemukan');
     await this.prisma.lokasiAlokasi.delete({ where: { id: lokasiId } });
-    await this.invalidateProyek(lokasi.alokasi.paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     return { message: 'Lokasi berhasil dihapus' };
   }
 

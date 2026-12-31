@@ -255,8 +255,8 @@ export default function AnggaranPage() {
         </div>
       </div>
       <p className="text-xs text-muted-foreground">
-        Paket yang membuat kegiatan melebihi saldo tidak bisa disimpan. Tahun yang saldonya belum ditetapkan tidak bisa
-        diisi alokasinya.
+        Saldo hanya pembanding: paket tetap bisa disimpan walau kegiatannya melebihi saldo atau saldonya belum
+        ditetapkan. Kegiatan yang melebihi saldo ditandai merah.
       </p>
 
       {periode && (

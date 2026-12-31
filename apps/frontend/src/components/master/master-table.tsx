@@ -36,6 +36,8 @@ interface Column<T> {
   /** Kolom ini dilewati saat Import Excel (mis. field turunan/relasi yang
    * cuma informasional, bukan input). Default: ikut diimpor. */
   skipImport?: boolean;
+  /** Kolom yang di layar sudah tergabung ke kolom lain; hanya ada di file Excel. */
+  hanyaFile?: boolean;
   /** Keterangan kolom di sheet "Petunjuk" template import. */
   importInfo?: { wajib?: boolean; contoh?: string | number; keterangan?: string };
 }
@@ -80,6 +82,7 @@ export function MasterTable<T extends { id: string | number }>({
   onImport,
   renderExpanded,
 }: Props<T>) {
+  const kolomLayar = columns.filter((c) => !c.hanyaFile);
   const [terbuka, setTerbuka] = useState<Set<string | number>>(new Set());
   const toggleBuka = (id: string | number) =>
     setTerbuka((cur) => {
@@ -217,13 +220,13 @@ export function MasterTable<T extends { id: string | number }>({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-muted-foreground">
           <span className="font-semibold text-foreground">{title}</span> ·{" "}
           {data.length} data
           {selected.size > 0 && ` · ${selected.size} dipilih`}
         </p>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {searchable && (
             <div className="relative">
               <Search
@@ -303,7 +306,7 @@ export function MasterTable<T extends { id: string | number }>({
                         />
                       </th>
                     )}
-                    {columns.map((col) => (
+                    {kolomLayar.map((col) => (
                       <th
                         key={col.key}
                         className="px-4 py-2.5 text-left text-[13px] font-semibold text-muted-foreground"
@@ -351,7 +354,7 @@ export function MasterTable<T extends { id: string | number }>({
                           />
                         </td>
                       )}
-                      {columns.map((col) => (
+                      {kolomLayar.map((col) => (
                         <td key={col.key} className="px-4 py-3 text-sm">
                           {col.render
                             ? col.render(item)
@@ -393,7 +396,7 @@ export function MasterTable<T extends { id: string | number }>({
                     </tr>
                     {renderExpanded && terbuka.has(item.id) && (
                       <tr className="bg-muted/20">
-                        <td colSpan={columns.length + 2 + (onBulkDelete ? 1 : 0)} className="px-4 py-3 pl-12">
+                        <td colSpan={kolomLayar.length + 2 + (onBulkDelete ? 1 : 0)} className="px-4 py-3 pl-12">
                           {renderExpanded(item)}
                         </td>
                       </tr>

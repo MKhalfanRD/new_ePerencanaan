@@ -185,6 +185,7 @@
   transition: stroke-dasharray 0.6s cubic-bezier(0.22, 1, 0.36, 1), stroke-dashoffset 0.6s cubic-bezier(0.22, 1, 0.36, 1);
 }
 /* Titik/garis lokasi di peta mini Dashboard: muncul membesar bergiliran. */
+body .leaflet-container { font-family: inherit; }
 @keyframes peta-titik { from { opacity: 0; transform: scale(0.2); } }
 .peta-titik {
   transform-box: fill-box;

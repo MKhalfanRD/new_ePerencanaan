@@ -7,12 +7,18 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { BASE_ROLES } from '../auth/role';
 
-import { nilaiKondisi } from '../proyek/form-skor';
+import { kolomDaftar, rapikanKolom } from '../common/daftar-isian';
+import type { Rincian } from '../common/form-value-rows';
+import { JENIS_TAGGING, KEY_TAGGING } from '../paket/tagging';
+import { nilaiKondisi, pecahSatuan, SKALA_RP } from '../proyek/form-skor';
 import {
+  bagianPerTahun,
+  KEY_BAKU,
   KEY_PER_PAKET,
+  KEY_PER_TAHUN,
   KEY_PROYEK_PEMAKETAN,
-  pastikanPemaketan,
-} from './pemaketan-baku';
+  pastikanIsianBaku,
+} from './isian-baku';
 import {
   asalTerapkan,
   kunciUnik,
@@ -27,11 +33,14 @@ const KOLOM_PROYEK = new Set(
   Prisma.dmmf.datamodel.models.find((x) => x.name === 'Proyek')!.fields.map((f) => f.name),
 );
 /** Isian bawaan tidak bisa dibuat ulang dari kanvas, jadi hanya bisa disembunyikan. */
-const isianBawaan = (key: string) =>
-  KOLOM_PROYEK.has(key) || KEY_PER_PAKET.has(key) || KEY_PROYEK_PEMAKETAN.has(key);
+export const isianBawaan = (key: string) => KOLOM_PROYEK.has(key) || KEY_BAKU.has(key);
 const AWALAN_TAB_ADMIN = 'tab-';
+const BAGIAN_TAHUN_TETAP =
+  'Bagian ini diulang untuk tiap tahun paket, jadi isian lain ditambahkan di bagian lain';
 /** Kolom JSON: null = dikosongkan (Prisma menolak null polos). */
 const jsonAtauKosong = (v: any) => (v === null ? Prisma.DbNull : v);
+const jsonKolom = (kolom: ReturnType<typeof rapikanKolom>) =>
+  ({ kolom }) as unknown as Prisma.InputJsonObject;
 
 /** Isian (dan pilihan) yang ikut hilang kalau sesuatu di form dihapus. */
 type Dampak = [
@@ -46,7 +55,13 @@ export interface KategoriPaketInput {
   raro?: number | null;
   rairo?: number | null;
   rroiro?: number | null;
+  raroSatuan?: string | null;
+  rairoSatuan?: string | null;
+  rroiroSatuan?: string | null;
+  dokumenTeknis?: boolean;
 }
+/** Isian baru di dua tab ini langsung jadi pilihan tagging paket. */
+const TAGGING_TAB: Record<string, string> = { dasar: 'paketTagDasar', tematik: 'paketTagTematik' };
 
 @Injectable()
 export class MasterService {
@@ -123,7 +138,11 @@ export class MasterService {
   getRO() {
     return this.prisma.rO.findMany({
       include: {
-        indikatorRO: true,
+        // Satuannya terisi sendiri di paket saat indikatornya dipilih.
+        indikatorRO: {
+          include: { satuanList: { include: { satuan: true }, orderBy: { satuan: { name: 'asc' } } } },
+          orderBy: { nama: 'asc' },
+        },
         kro: { include: { kegiatan: { include: { program: true } } } },
         satuan: true,
       },
@@ -194,9 +213,9 @@ export class MasterService {
         include: this.formTemplateInclude,
       });
     }
-    // Field inti Pemaketan format baru (template lama/salinan) — lihat
-    // pemaketan-baku.ts. Sekali buat, pemanggilan berikutnya langsung lewat.
-    if (await this.prisma.$transaction((tx) => pastikanPemaketan(tx, template!.id)))
+    // Isian bawaan format baru (template lama/salinan) — lihat isian-baku.ts.
+    // Sekali buat, pemanggilan berikutnya langsung lewat.
+    if (await this.prisma.$transaction((tx) => pastikanIsianBaku(tx, template!.id)))
       template = await this.prisma.formTemplate.findUniqueOrThrow({
         where: { kegiatanId },
         include: this.formTemplateInclude,
@@ -294,10 +313,12 @@ export class MasterService {
   }
   async updateFormSection(id: string, dto: any) {
     if (dto.perPaket !== undefined) {
-      const { perPaket } = await this.prisma.formSection.findUniqueOrThrow({
+      const { perPaket, items } = await this.prisma.formSection.findUniqueOrThrow({
         where: { id },
-        select: { perPaket: true },
+        select: { perPaket: true, items: { select: { key: true } } },
       });
+      if (perPaket !== dto.perPaket && items.some((i) => isianBawaan(i.key)))
+        throw new BadRequestException('Bagian ini berisi isian bawaan, jadi tempat mengisinya tetap');
       // Jawaban per proyek dan per paket disimpan terpisah.
       if (perPaket !== dto.perPaket)
         await this.cegahJawabanHilang(
@@ -407,6 +428,12 @@ export class MasterService {
     return semua;
   }
 
+  private tagging(nilai: unknown) {
+    if (nilai && !KEY_TAGGING.includes(nilai as string))
+      throw new BadRequestException('Kelompok tagging paket tidak dikenal');
+    return nilai as string | null | undefined;
+  }
+
   async createFormItem(dto: any) {
     // Field baru masuk di urutan paling bawah bagiannya (bukan 0 — nomor
     // kembar bikin urutan field "lompat" sendiri tiap dimuat ulang).
@@ -414,6 +441,11 @@ export class MasterService {
       where: { sectionId: dto.sectionId },
       _max: { order: true },
     });
+    const bagian = await this.prisma.formSection.findUniqueOrThrow({
+      where: { id: dto.sectionId },
+      select: { key: true, tab: { select: { key: true } } },
+    });
+    if (bagianPerTahun(bagian)) throw new BadRequestException(BAGIAN_TAHUN_TETAP);
     return this.prisma.formItem.create({
       data: {
         sectionId: dto.sectionId,
@@ -436,6 +468,10 @@ export class MasterService {
         rasio: dto.rasio,
         indikator: dto.indikator,
         subLabels: dto.subLabels,
+        konfig: dto.fieldType === 'DAFTAR' ? jsonKolom(rapikanKolom(dto.konfig)) : undefined,
+        tagging:
+          this.tagging(dto.tagging) ??
+          (JENIS_TAGGING.includes(dto.fieldType) ? TAGGING_TAB[bagian.tab.key] : undefined),
       },
     });
   }
@@ -465,6 +501,9 @@ export class MasterService {
       if (tujuan.perPaket)
         throw new BadRequestException('Isian proyek tidak bisa dipindah ke bagian yang diisi per paket');
     }
+    if (KEY_PER_TAHUN.has(item.key))
+      throw new BadRequestException(`"${item.label}" diisi untuk tiap tahun, jadi tetap di bagiannya`);
+    if (bagianPerTahun(tujuan)) throw new BadRequestException(BAGIAN_TAHUN_TETAP);
     if (KEY_PER_PAKET.has(item.key) && !tujuan.perPaket)
       throw new BadRequestException('Field inti paket hanya bisa dipindah ke bagian "per paket"');
     if (KEY_PROYEK_PEMAKETAN.has(item.key) && tujuan.perPaket)
@@ -485,9 +524,16 @@ export class MasterService {
   }
 
   async updateFormItem(id: string, dto: any) {
-    if (dto.fieldType !== undefined || dto.optionSource !== undefined) {
+    if ([dto.fieldType, dto.optionSource, dto.konfig].some((x) => x !== undefined)) {
       const lama = await this.prisma.formItem.findUniqueOrThrow({ where: { id } });
-      const baru = { fieldType: lama.fieldType, optionSource: lama.optionSource, ...dto };
+      const baru = {
+        fieldType: lama.fieldType,
+        optionSource: lama.optionSource,
+        konfig: lama.konfig,
+        ...dto,
+      };
+      if (baru.fieldType === 'DAFTAR' && !baru.konfig)
+        throw new BadRequestException('Kolom daftarnya belum diatur');
       const teks = (t: string) => t === 'TEXT' || t === 'FIELDBOX';
       if (
         (baru.fieldType !== lama.fieldType && !(teks(baru.fieldType) && teks(lama.fieldType))) ||
@@ -499,6 +545,7 @@ export class MasterService {
           { id },
         );
     }
+    const konfig = dto.konfig ? await this.kolomBaru(id, dto.konfig) : jsonAtauKosong(dto.konfig);
     if (dto.conditionItemId) {
       const induk = await this.prisma.formItem.findFirst({
         where: { key: dto.conditionItemId, section: { items: { some: { id } } } },
@@ -531,8 +578,32 @@ export class MasterService {
         rasio: jsonAtauKosong(dto.rasio),
         indikator: jsonAtauKosong(dto.indikator),
         subLabels: jsonAtauKosong(dto.subLabels),
+        tagging: this.tagging(dto.tagging),
+        konfig,
       },
     });
+  }
+  /** Kolom isian DAFTAR: yang sudah diisi proyek tidak boleh dihapus atau
+   * diganti jenisnya, karena isinya ikut hilang. */
+  private async kolomBaru(id: string, kiriman: unknown) {
+    const baru = rapikanKolom(kiriman);
+    const lama = await this.prisma.formItem.findUniqueOrThrow({
+      where: { id },
+      select: { konfig: true, values: { select: { rincian: true } } },
+    });
+    // ponytail: semua jawaban isian ini dibaca; pindah ke SQL kalau proyeknya puluhan ribu.
+    for (const k of kolomDaftar(lama.konfig)) {
+      const kini = baru.find((x) => x.key === k.key);
+      if (kini && kini.jenis === k.jenis) continue;
+      const n = lama.values.filter((v) =>
+        Object.values((v.rincian ?? {}) as Rincian).some((b) => b.isi?.[k.key] != null),
+      ).length;
+      if (n)
+        throw new BadRequestException(
+          `Kolom "${k.label}" sudah diisi di ${n} proyek, jadi tidak bisa ${kini ? 'diganti jenisnya' : 'dihapus'}. Sembunyikan saja supaya isinya tetap tersimpan`,
+        );
+    }
+    return jsonKolom(baru);
   }
   async deleteFormItem(id: string) {
     const item = await this.prisma.formItem.findUniqueOrThrow({ where: { id } });
@@ -712,6 +783,12 @@ export class MasterService {
         `Form kegiatan ini sudah dijawab di ${n} proyek, jadi tidak bisa ditimpa. Ubah isiannya langsung di sini supaya jawabannya tidak hilang`,
       { section: { tab: { template: { kegiatanId } } } },
     );
+    // Kategori paket berbeda tiap kegiatan. Syarat yang memilihnya dilepas dan
+    // dipilih lagi di kegiatan ini; kalau ikut disalin, isiannya tidak pernah tampil.
+    const syarat = (x: { conditionItemId: string | null; conditionValue: string | null }) =>
+      x.conditionItemId === 'paketKategori'
+        ? {}
+        : { conditionItemId: x.conditionItemId, conditionValue: x.conditionValue };
 
     return this.prisma.$transaction(async (tx) => {
       await tx.formTemplate.deleteMany({ where: { kegiatanId } });
@@ -733,8 +810,7 @@ export class MasterService {
                   label: s.label,
                   order: s.order,
                   isActive: s.isActive,
-                  conditionItemId: s.conditionItemId,
-                  conditionValue: s.conditionValue,
+                  ...syarat(s),
                   perPaket: s.perPaket,
                   items: {
                     create: s.items.map((i) => ({
@@ -747,8 +823,7 @@ export class MasterService {
                       score: i.score,
                       bobot: i.bobot,
                       thresholdValue: i.thresholdValue,
-                      conditionItemId: i.conditionItemId,
-                      conditionValue: i.conditionValue,
+                      ...syarat(i),
                       width: i.width,
                       petunjuk: i.petunjuk,
                       optionSource: i.optionSource,
@@ -756,8 +831,12 @@ export class MasterService {
                       tambahSendiri: i.tambahSendiri,
                       lampiran: i.lampiran,
                       rasio: i.rasio ?? undefined,
-                      indikator: i.indikator ?? undefined,
+                      indikator: i.indikator
+                        ? { ...(i.indikator as Prisma.JsonObject), kategori: [] }
+                        : undefined,
                       subLabels: i.subLabels ?? undefined,
+                      tagging: i.tagging,
+                      konfig: i.konfig ?? undefined,
                       options: {
                         create: i.options.map((o) => ({
                           value: o.value,
@@ -814,16 +893,24 @@ export class MasterService {
     });
   }
   getTaggingDinamis() {
-    return this.prisma.taggingDinamis.findMany({ orderBy: { name: 'asc' } });
+    return this.prisma.taggingDinamis.findMany({
+      orderBy: [{ urutan: 'asc' }, { name: 'asc' }],
+    });
   }
+  // Pilihan di form dan tabel master: urutan selalu sama.
   getSasaranProgram() {
     return this.prisma.sasaranProgram.findMany({
-      include: { program: true, indikator: true },
+      include: {
+        program: { include: { kegiatan: { select: { id: true } } } },
+        indikator: { orderBy: { id: 'asc' } },
+      },
+      orderBy: { id: 'asc' },
     });
   }
   getSasaranKegiatan() {
     return this.prisma.sasaranKegiatan.findMany({
-      include: { kegiatan: true, indikator: true },
+      include: { kegiatan: true, indikator: { orderBy: { id: 'asc' } } },
+      orderBy: { id: 'asc' },
     });
   }
 
@@ -871,6 +958,7 @@ export class MasterService {
       throw new BadRequestException(
         `Template izin wajib dipilih: ${BASE_ROLES.join(', ')}`,
       );
+    this.cekRolePembina(dto.baseRole, dto.kegiatanId);
 
     return this.prisma.role.create({
       data: {
@@ -881,6 +969,11 @@ export class MasterService {
       },
       include: { kegiatan: true },
     });
+  }
+
+  private cekRolePembina(izin: string, kegiatanId?: string | null) {
+    if (izin === 'PEMBINA' && !kegiatanId)
+      throw new BadRequestException('Role Pembina harus terikat satu kegiatan. Pilih kegiatannya dulu.');
   }
 
   async deleteRole(id: string) {
@@ -920,11 +1013,16 @@ export class MasterService {
       throw new BadRequestException(
         `Template izin tidak dikenal: ${dto.baseRole}`,
       );
+    this.cekRolePembina(
+      dto.baseRole ?? role.baseRole ?? role.code,
+      dto.kegiatanId === undefined ? role.kegiatanId : dto.kegiatanId,
+    );
     return this.prisma.role.update({
       where: { id },
       data: {
         name: dto.name,
-        kegiatanId: lintasKegiatan ? null : dto.kegiatanId || null,
+        // Yang tidak dikirim tidak berubah, mis. saat cuma mengganti nama.
+        kegiatanId: lintasKegiatan ? null : dto.kegiatanId === undefined ? undefined : dto.kegiatanId || null,
         baseRole: dto.baseRole,
       },
       include: { kegiatan: true },
@@ -1062,22 +1160,41 @@ export class MasterService {
     return name;
   }
   /** Status & standar rasio; yang tidak dikirim tidak diubah, kosong = belum ditetapkan. */
-  private isianKategori(dto: KategoriPaketInput) {
+  private isianKategori(dto: KategoriPaketInput, lama?: KategoriPaketInput) {
     if (dto.jenis !== undefined && !['UTAMA', 'PENDUKUNG'].includes(dto.jenis))
       throw new BadRequestException('Status kategori harus Utama atau Pendukung');
-    const standar = (label: string, v: unknown) => {
-      if (v === undefined) return undefined;
-      if (v === null || v === '') return null;
+    /** Nilai dan satuannya sepasang: nilai kosong = satuannya ikut kosong. */
+    const standar = (kunci: 'raro' | 'rairo' | 'rroiro') => {
+      const label = kunci.toUpperCase();
+      const kunciSatuan = `${kunci}Satuan` as const;
+      if (dto[kunci] === undefined && dto[kunciSatuan] === undefined) return {};
+      const v: unknown = dto[kunci] === undefined ? lama?.[kunci] : dto[kunci];
+      if (v == null || v === '') return { [kunci]: null, [kunciSatuan]: null };
       const n = Number(v);
       if (!Number.isFinite(n) || n <= 0)
         throw new BadRequestException(`Standar ${label} harus angka lebih dari 0, atau dikosongkan`);
-      return n;
+      const anggaran = kunci !== 'rroiro';
+      const contoh = anggaran ? 'miliar/Km' : 'Ha/Km';
+      const teks = dto[kunciSatuan] === undefined ? lama?.[kunciSatuan] : dto[kunciSatuan];
+      const satuan = pecahSatuan(typeof teks === 'string' ? teks : null, anggaran);
+      if (!satuan) throw new BadRequestException(`Isi satuan ${label}, misalnya ${contoh}`);
+      if (anggaran) {
+        satuan[0] = satuan[0].toLowerCase();
+        if (!(satuan[0] in SKALA_RP))
+          throw new BadRequestException(
+            `Satuan ${label} diawali rp, ribu, juta, atau miliar, misalnya ${contoh}`,
+          );
+      }
+      const hasil = satuan.join('/');
+      if (hasil.length > 60) throw new BadRequestException(`Satuan ${label} paling banyak 60 huruf`);
+      return { [kunci]: n, [kunciSatuan]: hasil };
     };
     return {
       jenis: dto.jenis,
-      raro: standar('RARO', dto.raro),
-      rairo: standar('RAIRO', dto.rairo),
-      rroiro: standar('RROIRO', dto.rroiro),
+      dokumenTeknis: dto.dokumenTeknis,
+      ...standar('raro'),
+      ...standar('rairo'),
+      ...standar('rroiro'),
     };
   }
   async createKategoriProyek(dto: KategoriPaketInput) {
@@ -1105,15 +1222,11 @@ export class MasterService {
     const name = await this.cekKategori(lama.kegiatanId, dto.name ?? lama.name, id);
     return this.prisma.kategoriProyek.update({
       where: { id },
-      data: { name, ...this.isianKategori(dto) },
+      data: { name, ...this.isianKategori(dto, lama) },
     });
   }
   async deleteKategoriProyek(id: string) {
-    const dipakai = await this.prisma.paket.count({ where: { kategoriId: id, deletedAt: null } });
-    if (dipakai > 0)
-      throw new BadRequestException(
-        `Kategori ini sudah dipakai ${dipakai} paket, jadi tidak bisa dihapus.`,
-      );
+    await this.cegahDipakaiPaket({ kategoriId: id });
     await this.prisma.kategoriProyek.delete({ where: { id } });
     return { message: 'Kategori berhasil dihapus' };
   }
@@ -1170,6 +1283,7 @@ export class MasterService {
     return this.prisma.satker.update({ where: { id }, data: await this.dataSatker(dto, id) });
   }
   async deleteSatker(id: string) {
+    await this.cegahDipakaiPaket({ satkerId: id });
     await this.prisma.satker.delete({ where: { id } });
     return { message: 'Satker berhasil dihapus' };
   }
@@ -1266,10 +1380,12 @@ export class MasterService {
     return this.prisma.komponen.update({ where: { id }, data: this.cekJenisKomponen(dto) });
   }
   async deleteKomponen(id: string) {
+    await this.cegahDipakaiPaket({ alokasi: { some: { komponenId: id } } });
     await this.prisma.komponen.delete({ where: { id } });
     return { message: 'Komponen berhasil dihapus' };
   }
   async bulkDeleteKomponen(ids: string[]) {
+    await this.cegahDipakaiPaket({ alokasi: { some: { komponenId: { in: ids } } } });
     const result = await this.prisma.komponen.deleteMany({
       where: { id: { in: ids } },
     });
@@ -1277,6 +1393,27 @@ export class MasterService {
       message: `${result.count} Komponen berhasil dihapus`,
       count: result.count,
     };
+  }
+
+  /** Tanpa ini pilihan paketnya jadi kosong diam-diam (FK-nya SET NULL). */
+  private async cegahDipakaiPaket(where: Prisma.PaketWhereInput) {
+    const n = await this.prisma.paket.count({ where: { ...where, deletedAt: null } });
+    if (n) throw new BadRequestException(`Masih dipakai ${n} paket, jadi tidak bisa dihapus`);
+  }
+
+  /** Isian form menyimpan id baris master (tanpa FK), jadi yang masih
+   * dipakai proyek tidak boleh dihapus. */
+  private async cegahMasterDipakai(sumber: string, id: string) {
+    const formValues = {
+      some: {
+        item: { optionSource: sumber },
+        OR: [{ option: { value: id } }, { valueText: id }, { valueText: { contains: `"${id}"` } }],
+      },
+    };
+    const n = await this.prisma.proyek.count({
+      where: { OR: [{ formValues }, { paket: { some: { formValues } } }] },
+    });
+    if (n) throw new BadRequestException(`Masih dipakai di ${n} proyek, jadi tidak bisa dihapus`);
   }
 
   // ========== PRIORITAS NASIONAL (PN) ==========
@@ -1287,6 +1424,7 @@ export class MasterService {
     return this.prisma.prioritasNasional.update({ where: { id }, data: dto });
   }
   async deletePrioritasNasional(id: string) {
+    await this.cegahMasterDipakai('prioritasNasional', id);
     await this.prisma.prioritasNasional.delete({ where: { id } });
     return { message: 'Prioritas Nasional berhasil dihapus' };
   }
@@ -1299,6 +1437,7 @@ export class MasterService {
     return this.prisma.programPrioritas.update({ where: { id }, data: dto });
   }
   async deleteProgramPrioritas(id: string) {
+    await this.cegahMasterDipakai('programPrioritas', id);
     await this.prisma.programPrioritas.delete({ where: { id } });
     return { message: 'Program Prioritas berhasil dihapus' };
   }
@@ -1311,6 +1450,7 @@ export class MasterService {
     return this.prisma.kegiatanPrioritas.update({ where: { id }, data: dto });
   }
   async deleteKegiatanPrioritas(id: string) {
+    await this.cegahMasterDipakai('kegiatanPrioritas', id);
     await this.prisma.kegiatanPrioritas.delete({ where: { id } });
     return { message: 'Kegiatan Prioritas berhasil dihapus' };
   }
@@ -1323,6 +1463,7 @@ export class MasterService {
     return this.prisma.pkpn.update({ where: { id }, data: dto });
   }
   async deletePkpn(id: string) {
+    await this.cegahMasterDipakai('pkpn', id);
     await this.prisma.pkpn.delete({ where: { id } });
     return { message: 'PKPN berhasil dihapus' };
   }
@@ -1335,6 +1476,7 @@ export class MasterService {
     return this.prisma.tematikRenja.update({ where: { id }, data: dto });
   }
   async deleteTematikRenja(id: string) {
+    await this.cegahMasterDipakai('tematikRenja', id);
     await this.prisma.tematikRenja.delete({ where: { id } });
     return { message: 'Tematik RENJA berhasil dihapus' };
   }
@@ -1368,28 +1510,24 @@ export class MasterService {
     });
   }
   async deleteSumberUsulanProyek(id: string) {
+    await this.cegahMasterDipakai('sumberUsulan', id);
     await this.prisma.sumberUsulanProyek.delete({ where: { id } });
     return { message: 'Sumber Usulan Proyek berhasil dihapus' };
   }
 
   // ========== TAGGING DINAMIS ==========
-  createTaggingDinamis(dto: any) {
-    return this.prisma.taggingDinamis.create({ data: dto });
-  }
-  // Proyek.taggingDinamis = array NAMA — rename ikut diterapkan ke proyek.
-  async updateTaggingDinamis(id: string, dto: any) {
-    return this.prisma.$transaction(async (tx) => {
-      const lama = await tx.taggingDinamis.findUniqueOrThrow({ where: { id } });
-      const baru = await tx.taggingDinamis.update({ where: { id }, data: dto });
-      if (baru.name !== lama.name) {
-        await tx.$executeRaw`UPDATE "proyek"
-          SET "taggingDinamis" = array_replace("taggingDinamis", ${lama.name}, ${baru.name})
-          WHERE ${lama.name} = ANY("taggingDinamis")`;
-      }
-      return baru;
+  async createTaggingDinamis(dto: any) {
+    // Tanpa nomor urut = paling bawah.
+    const { _max } = await this.prisma.taggingDinamis.aggregate({ _max: { urutan: true } });
+    return this.prisma.taggingDinamis.create({
+      data: { name: dto.name, urutan: dto.urutan ?? (_max.urutan ?? 0) + 1 },
     });
   }
+  updateTaggingDinamis(id: string, dto: any) {
+    return this.prisma.taggingDinamis.update({ where: { id }, data: dto });
+  }
   async deleteTaggingDinamis(id: string) {
+    await this.cegahMasterDipakai('taggingDinamis', id);
     await this.prisma.taggingDinamis.delete({ where: { id } });
     return { message: 'Tagging Dinamis berhasil dihapus' };
   }
@@ -1402,6 +1540,7 @@ export class MasterService {
     return this.prisma.sasaranProgram.update({ where: { id }, data: dto });
   }
   async deleteSasaranProgram(id: string) {
+    await this.cegahMasterDipakai('sasaranProgram', id);
     await this.prisma.sasaranProgram.delete({ where: { id } });
     return { message: 'Sasaran Program berhasil dihapus' };
   }
@@ -1415,6 +1554,7 @@ export class MasterService {
     });
   }
   async deleteIndikatorSasaranProgram(id: string) {
+    await this.cegahMasterDipakai('isp', id);
     await this.prisma.indikatorSasaranProgram.delete({ where: { id } });
     return { message: 'Indikator Sasaran Program berhasil dihapus' };
   }
@@ -1427,6 +1567,7 @@ export class MasterService {
     return this.prisma.sasaranKegiatan.update({ where: { id }, data: dto });
   }
   async deleteSasaranKegiatan(id: string) {
+    await this.cegahMasterDipakai('sasaranKegiatan', id);
     await this.prisma.sasaranKegiatan.delete({ where: { id } });
     return { message: 'Sasaran Kegiatan berhasil dihapus' };
   }
@@ -1440,6 +1581,7 @@ export class MasterService {
     });
   }
   async deleteIndikatorSasaranKegiatan(id: string) {
+    await this.cegahMasterDipakai('isk', id);
     await this.prisma.indikatorSasaranKegiatan.delete({ where: { id } });
     return { message: 'Indikator Sasaran Kegiatan berhasil dihapus' };
   }

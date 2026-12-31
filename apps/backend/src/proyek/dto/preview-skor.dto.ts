@@ -1,5 +1,4 @@
 import {
-  IsInt,
   IsArray,
   IsBoolean,
   IsEnum,
@@ -10,6 +9,7 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import type { Rincian } from '../../common/form-value-rows';
 
 /**
  * 1 baris isian utk FormItem yang TIDAK dibackup kolom Proyek tetap (tab
@@ -30,12 +30,13 @@ export class FormValueDto {
 
   @ApiPropertyOptional() @IsOptional() @IsString() note?: string;
 
-  // Centang ber-pilihan: {"<nilai pilihan>": {nama, ket}} — lihat Rincian di
-  // common/form-value-rows.ts (dirapikan di sana sebelum disimpan).
+  // Centang ber-pilihan: {"<nilai pilihan>": {nama, ket}}; DAFTAR:
+  // {"<id baris>": {nama, isi}} — lihat Rincian di common/form-value-rows.ts
+  // (dirapikan di sana sebelum disimpan).
   @ApiPropertyOptional()
   @IsOptional()
   @IsObject()
-  rincian?: Record<string, { nama?: string; ket?: string }>;
+  rincian?: Rincian;
 }
 
 /** Total paket 1 kategori: anggaran (A), volume RO (B) & IRO (C) komponen utama. */
@@ -82,31 +83,6 @@ export class PreviewSkorDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
-  kegiatanPrioritasId?: string;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusStudiLayak?: string;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusDed?: string;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusLarap?: string;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusDokumenLingkungan?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
   @IsBoolean()
   kebutuhanTanah?: boolean;
 
@@ -114,36 +90,6 @@ export class PreviewSkorDto {
   @IsOptional()
   @IsEnum(['PUSAT', 'DAERAH'])
   kewenangan?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  pkpnId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  indikatorSasaranProgramId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  indikatorSasaranKegiatanId?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  tematikRenjaId?: string;
-
-  @ApiPropertyOptional({ type: [Number] }) @IsOptional() @IsArray() @IsInt({ each: true }) fkb?: number[];
-  @ApiPropertyOptional({ type: [Number] }) @IsOptional() @IsArray() @IsInt({ each: true }) fkw?: number[];
-  @ApiPropertyOptional({ type: [Number] }) @IsOptional() @IsArray() @IsInt({ each: true }) mpa?: number[];
-
-  @ApiPropertyOptional({ type: [String] })
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  taggingDinamis?: string[];
 
   // Total paket per Kategori Paket — dipakai rasio Valuasi.
   @ApiPropertyOptional({ type: [RingkasKategoriDto] })

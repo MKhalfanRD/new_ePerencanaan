@@ -1,12 +1,39 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PaketAlokasiDto, PaketInputDto } from './dto/create-paket.dto';
-import { PaketRingkas, ringkasPaket } from '../proyek/form-skor';
+import { PaketRingkas } from '../proyek/form-skor';
+import { BUKAN_PENGUBAH, DI_LUAR_CAKUPAN, bolehLihat, bolehUbah, type ProyekAkses } from '../proyek/akses';
 
 /**
- * Aturan paket format baru — dipakai POST/PATCH /paket & Buat Proyek supaya
- * saldo, alokasi per tahun & hak akses satker sama di kedua jalur.
+ * Aturan paket — dipakai POST/PATCH /paket & Buat Proyek supaya isian per
+ * tahun & hak akses satker sama di kedua jalur.
  */
+
+const roRingkas = {
+  select: {
+    id: true,
+    code: true,
+    name: true,
+    satuan: { select: { name: true } },
+    kro: { select: { id: true, code: true, name: true, kegiatanId: true } },
+  },
+};
+/** Isi paket yang dibaca detail proyek & daftar proyek. */
+export const isiPaket = {
+  // RO & indikator tingkat paket: hanya paket lama yang belum punya tahun.
+  ro: roRingkas,
+  indikatorRo: {
+    select: { indikatorRoId: true, satuan: true, indikatorRo: { select: { nama: true } } },
+    orderBy: { order: 'asc' },
+  },
+  satker: { select: { id: true, name: true } },
+  kategori: true,
+  formValues: { include: { item: true, option: true } },
+  alokasi: {
+    include: { komponen: true, ro: roRingkas, indikatorRo: { select: { id: true, nama: true } } },
+    orderBy: [{ tahun: 'asc' }, { status: 'asc' }],
+  },
+} satisfies Prisma.PaketInclude;
 
 const SUMBER_DANA = ['rm', 'rmp', 'pln', 'sbsn', 'kpbu'] as const;
 export const totalAlokasi = (a: Partial<Record<(typeof SUMBER_DANA)[number], unknown>>) =>
@@ -14,50 +41,86 @@ export const totalAlokasi = (a: Partial<Record<(typeof SUMBER_DANA)[number], unk
 
 /** Kolom tabel Paket dari isian (paket selalu dikirim utuh dari form). */
 export function kolomPaket(dto: PaketInputDto) {
-  const sendiri = dto.lokasiSamaProyek === false;
   const titik = (dto.tipeKoordinat ?? 'TITIK') === 'TITIK';
+  const latLong = titik && dto.latitude != null && dto.longitude != null;
+  const garis = !titik && !!dto.coordinates?.length;
+  const tahun = dto.alokasi?.map((a) => a.tahun);
   return {
     name: dto.name,
-    roId: dto.roId,
     satkerId: dto.satkerId || null,
     kategoriId: dto.kategoriId || null,
     lokasiRo: dto.lokasiRo ?? [],
-    tahunMulai: dto.tahunMulai ?? null,
-    tahunSelesai: dto.tahunSelesai ?? null,
-    lokasiSamaProyek: !sendiri,
-    tipeKoordinat: sendiri ? ((dto.tipeKoordinat ?? 'TITIK') as any) : null,
-    latitude: sendiri && titik ? (dto.latitude ?? null) : null,
-    longitude: sendiri && titik ? (dto.longitude ?? null) : null,
-    coordinates:
-      sendiri && !titik && dto.coordinates?.length ? dto.coordinates : Prisma.DbNull,
-    provinceId: sendiri ? (dto.provinceId ?? null) : null,
-    provinceName: sendiri ? (dto.provinceName ?? null) : null,
-    cityId: sendiri ? (dto.cityId ?? null) : null,
-    cityName: sendiri ? (dto.cityName ?? null) : null,
-    districtId: sendiri ? (dto.districtId ?? null) : null,
-    districtName: sendiri ? (dto.districtName ?? null) : null,
-    villageId: sendiri ? (dto.villageId ?? null) : null,
-    villageName: sendiri ? (dto.villageName ?? null) : null,
+    // Begitu tahunnya diisi, RO tingkat paket (format lama) tidak dipakai lagi.
+    ...(tahun && { roId: null, tahunMulai: Math.min(...tahun), tahunSelesai: Math.max(...tahun) }),
+    tipeKoordinat: latLong || garis ? ((dto.tipeKoordinat ?? 'TITIK') as any) : null,
+    latitude: latLong ? dto.latitude : null,
+    longitude: latLong ? dto.longitude : null,
+    coordinates: garis ? dto.coordinates : Prisma.DbNull,
+    provinceId: dto.provinceId ?? null,
+    provinceName: dto.provinceName ?? null,
+    cityId: dto.cityId ?? null,
+    cityName: dto.cityName ?? null,
+    districtId: dto.districtId ?? null,
+    districtName: dto.districtName ?? null,
+    villageId: dto.villageId ?? null,
+    villageName: dto.villageName ?? null,
   };
 }
 
-/** Kegiatan -> Proyek -> Paket satu jalur: RO paket wajib milik kegiatan proyek. */
-export async function cekRoKegiatan(
+const ANGKA_TAHUN = {
+  volumeRo: 'Vol RO',
+  volumeIro: 'Vol indikator',
+  rm: 'RM',
+  rmp: 'RMP',
+  pln: 'PLN',
+  sbsn: 'SBSN',
+  kpbu: 'KPBU',
+} as const;
+const BATAS_ANGKA = 1e14; // muat di kolom volume maupun rupiah
+
+/** Isian per tahun: minimal satu tahun, tidak kembar, RO milik kegiatan proyek
+ * (Kegiatan -> Proyek -> Paket satu jalur), indikator & komponennya milik RO itu. */
+export async function cekTahunPaket(
   tx: Prisma.TransactionClient,
   kegiatanId: string | null | undefined,
-  roIds: (string | undefined)[],
+  { name, alokasi = [] }: Pick<PaketInputDto, 'name' | 'alokasi'>,
 ) {
-  if (!kegiatanId) return;
-  const ids = [...new Set(roIds.filter((x): x is string => !!x))];
-  if (!ids.length) return;
-  const salah = await tx.rO.findMany({
-    where: { id: { in: ids }, kro: { kegiatanId: { not: kegiatanId } } },
-    select: { code: true, name: true, kro: { select: { code: true, kegiatanId: true } } },
+  const tolak: (pesan: string) => never = (pesan) => {
+    throw new BadRequestException(`Paket "${name}": ${pesan}`);
+  };
+  if (!alokasi.length) tolak('tambahkan minimal satu tahun pelaksanaan');
+  const daftarRo = await tx.rO.findMany({
+    where: { id: { in: alokasi.flatMap((a) => a.roId || []) } },
+    select: {
+      id: true,
+      code: true,
+      kro: { select: { code: true, kegiatanId: true } },
+      komponen: { select: { id: true } },
+      indikatorRO: { select: { id: true } },
+    },
   });
-  if (salah.length)
-    throw new BadRequestException(
-      `RO ${salah.map((r) => `${r.kro.code}.${r.code} (kegiatan ${r.kro.kegiatanId})`).join(', ')} bukan bagian kegiatan ${kegiatanId}. Paket untuk kegiatan lain harus dibuat di proyek lain.`,
-    );
+  const tahun = new Set<number>();
+  for (const a of alokasi) {
+    const t = `tahun ${a.tahun}`;
+    if (a.tahun < 1900 || a.tahun > 2100) tolak(`${t} tidak masuk akal`);
+    if (tahun.has(a.tahun)) tolak(`${t} terisi dua kali`);
+    tahun.add(a.tahun);
+    if (!a.roId) tolak(`RO ${t} belum dipilih`);
+    const ro = daftarRo.find((r) => r.id === a.roId) ?? tolak(`RO ${t} tidak ditemukan`);
+    if (kegiatanId && ro.kro.kegiatanId !== kegiatanId)
+      tolak(
+        `RO ${t} (${ro.kro.code}.${ro.code}, kegiatan ${ro.kro.kegiatanId}) bukan bagian kegiatan ${kegiatanId}. Paket untuk kegiatan lain dibuat di proyek lain`,
+      );
+    if (a.indikatorRoId && !ro.indikatorRO.some((i) => i.id === a.indikatorRoId))
+      tolak(`indikator RO ${t} bukan milik RO yang dipilih`);
+    if (a.komponenId && !ro.komponen.some((k) => k.id === a.komponenId))
+      tolak(`komponen ${t} bukan milik RO yang dipilih`);
+    for (const [k, label] of Object.entries(ANGKA_TAHUN)) {
+      const v = a[k as keyof typeof ANGKA_TAHUN];
+      if (v != null && !(v >= 0 && v < BATAS_ANGKA))
+        tolak(`${label} ${t} harus antara 0 dan ${(BATAS_ANGKA - 1).toLocaleString('id-ID')}`);
+    }
+  }
 }
 
 /** Kategori Paket wajib milik kegiatan proyek. */
@@ -75,28 +138,13 @@ export async function cekKategoriKegiatan(
     throw new BadRequestException(`Kategori paket bukan bagian kegiatan ${kegiatanId ?? 'proyek ini'}`);
 }
 
-/** Rentang tahun & tahun alokasi harus masuk akal. */
-export function cekIsianPaket(dto: PaketInputDto) {
-  const { tahunMulai: mulai, tahunSelesai: selesai } = dto;
-  if (mulai && selesai && mulai > selesai)
-    throw new BadRequestException(`Paket "${dto.name}": tahun mulai melebihi tahun selesai`);
-  for (const a of dto.alokasi ?? [])
-    if ((mulai && a.tahun < mulai) || (selesai && a.tahun > selesai))
-      throw new BadRequestException(
-        `Paket "${dto.name}": alokasi tahun ${a.tahun} di luar rentang tahun paket`,
-      );
-}
-
-const barisIro = (dto: PaketInputDto) =>
-  dto.indikatorRoId
-    ? [{ indikatorRoId: dto.indikatorRoId, satuan: dto.satuanIro || null, order: 0 }]
-    : [];
-
-// Pemaketan cuma mengisi alokasi RENCANA. Realisasi fitur terpisah (dibahas
-// nanti) — tidak lagi dibuatkan baris REALISASI 0 otomatis.
+// Pemaketan cuma mengisi alokasi RENCANA; realisasi diisi setelah proyek disetujui.
 const barisRencana = (a: PaketAlokasiDto) => ({
   tahun: a.tahun,
   status: 'RENCANA' as const,
+  roId: a.roId,
+  indikatorRoId: a.indikatorRoId || null,
+  satuanIro: a.satuanIro || null,
   komponenId: a.komponenId || null,
   outputTarget: a.volumeRo ?? null,
   outcomeTarget: a.volumeIro ?? null,
@@ -108,30 +156,18 @@ const barisRencana = (a: PaketAlokasiDto) => ({
   total: totalAlokasi(a),
 });
 
-/** Nested create utk paket baru: IRO + alokasi RENCANA per tahun. */
-export function relasiPaketBaru(dto: PaketInputDto) {
-  const iro = barisIro(dto);
-  const alokasi = dto.alokasi ?? [];
-  return {
-    indikatorRo: iro.length ? { create: iro } : undefined,
-    alokasi: alokasi.length ? { create: alokasi.map(barisRencana) } : undefined,
-  };
-}
+/** Nested create utk paket baru: rincian tiap tahunnya. */
+export const tahunPaketBaru = (dto: PaketInputDto) => ({ create: (dto.alokasi ?? []).map(barisRencana) });
 
-/** Edit paket: ganti IRO & alokasi RENCANA; tahun di luar rentang dibuang
+/** Edit paket: ganti rincian tiap tahunnya; tahun yang tidak dikirim dibuang
  * (realisasi yang sudah ada tidak disentuh). */
-export async function simpanRelasiPaket(
+export async function simpanTahunPaket(
   tx: Prisma.TransactionClient,
   paketId: string,
   dto: PaketInputDto,
 ) {
-  if (dto.indikatorRoId !== undefined) {
-    await tx.paketIndikatorRo.deleteMany({ where: { paketId } });
-    const iro = barisIro(dto);
-    if (iro.length)
-      await tx.paketIndikatorRo.createMany({ data: iro.map((i) => ({ ...i, paketId })) });
-  }
   if (dto.alokasi === undefined) return;
+  await tx.paketIndikatorRo.deleteMany({ where: { paketId } });
   const tahun = dto.alokasi.map((a) => a.tahun);
   await tx.alokasi.deleteMany({
     where: { paketId, status: 'RENCANA', tahun: { notIn: tahun } },
@@ -146,80 +182,49 @@ export async function simpanRelasiPaket(
   }
 }
 
-/** Ringkasan per tahun dari isian form (jenis komponen dibaca dari master). */
+/** Ringkasan per tahun dari isian form; jenis komponen, satuan, & kategori
+ * dibaca dari master supaya rasio Valuasi saat Buat Proyek sama dengan hitung ulang. */
 export async function ringkasIsian(
   tx: Prisma.TransactionClient,
-  dto: PaketInputDto,
+  { alokasi = [], kategoriId }: PaketInputDto,
 ): Promise<PaketRingkas[]> {
-  const ids = [...new Set((dto.alokasi ?? []).map((a) => a.komponenId).filter((x): x is string => !!x))];
-  const jenis = new Map(
-    (await tx.komponen.findMany({ where: { id: { in: ids } }, select: { id: true, jenis: true } })).map(
-      (k) => [k.id, k.jenis],
-    ),
-  );
-  // Satuan ikut dibaca supaya rasio Valuasi saat Buat Proyek sama dengan hitung ulang.
-  const kategori = dto.kategoriId
-    ? await tx.kategoriProyek.findUnique({ where: { id: dto.kategoriId } })
-    : null;
-  const ro = await tx.rO.findUnique({
-    where: { id: dto.roId },
-    select: { satuan: { select: { name: true } } },
-  });
-  return (dto.alokasi ?? []).map((a) => ({
+  const [komponen, ro, kategori] = await Promise.all([
+    tx.komponen.findMany({
+      where: { id: { in: alokasi.flatMap((a) => a.komponenId || []) } },
+      select: { id: true, jenis: true },
+    }),
+    tx.rO.findMany({
+      where: { id: { in: alokasi.flatMap((a) => a.roId || []) } },
+      select: { id: true, satuan: { select: { name: true } } },
+    }),
+    kategoriId ? tx.kategoriProyek.findUnique({ where: { id: kategoriId } }) : null,
+  ]);
+  return alokasi.map((a) => ({
     kategori,
     total: totalAlokasi(a),
-    utama: (jenis.get(a.komponenId ?? '') ?? 'UTAMA') === 'UTAMA',
+    utama: (komponen.find((k) => k.id === a.komponenId)?.jenis ?? 'UTAMA') === 'UTAMA',
     volumeRo: a.volumeRo ?? 0,
-    satuanRo: ro?.satuan?.name,
-    iro: [{ volume: a.volumeIro ?? 0, satuan: dto.satuanIro }],
+    satuanRo: ro.find((r) => r.id === a.roId)?.satuan?.name,
+    iro: [{ volume: a.volumeIro ?? 0, satuan: a.satuanIro }],
   }));
-}
-
-const angka = (n: number) => n.toLocaleString('id-ID', { maximumFractionDigits: 4 });
-
-/** Volume paket berkomponen UTAMA tidak boleh melebihi saldo volume proyek
- * (kosong = tanpa batas). Saldo ANGGARAN per kegiatan — lihat saldo-kegiatan/saldo.ts. */
-export function cekSaldo(
-  saldo: { saldoVolumeRo?: unknown; saldoVolumeIro?: unknown },
-  paket: PaketRingkas[],
-) {
-  const r = ringkasPaket(paket);
-  const lebih: string[] = [];
-  const cek = (nama: string, dipakai: number, batas: unknown) => {
-    if (batas == null || batas === '') return;
-    if (dipakai > Number(batas) + 1e-9)
-      lebih.push(`${nama} ${angka(dipakai)} melebihi saldo ${angka(Number(batas))}`);
-  };
-  cek('Total volume RO', r.B, saldo.saldoVolumeRo);
-  cek('Total volume IRO', r.C, saldo.saldoVolumeIro);
-  if (lebih.length) throw new BadRequestException(lebih.join('; '));
 }
 
 const LINTAS_UNIT = ['SUPER_ADMIN', 'ADMINISTRATOR'];
 export const lintasUnit = (user: any) =>
   LINTAS_UNIT.includes(user?.role) || LINTAS_UNIT.includes(user?.baseRole);
 
-/**
- * Hak ubah paket per tingkat akun: pusat (tanpa balai) bebas; akun Balai
- * cuma proyek balainya; akun Satker cuma kalau proyek mengizinkan & paket
- * satkernya sendiri.
- */
+/** Hak ubah paket: sama dengan mengubah proyeknya, kecuali akun Satker yang
+ * cuma mengubah paket satkernya sendiri kalau proyek mengizinkan. */
 export function cekAksesPaket(
   user: any,
-  proyek: { balaiId: number; satkerBolehUbahPaket: boolean; createdById?: string },
+  proyek: ProyekAkses & { satkerBolehUbahPaket: boolean },
   satkerIdPaket?: string | null,
 ) {
-  if (lintasUnit(user)) return;
-  // Akun pusat non-admin: hanya proyek buatannya sendiri (sama dengan aturan
-  // melihat proyek di ProyekService.findOne).
-  if (!user?.balaiId) {
-    if (proyek.createdById && proyek.createdById !== user?.userId)
-      throw new ForbiddenException('Bukan proyek milik Anda');
+  if (!bolehLihat(user, proyek)) throw new ForbiddenException(DI_LUAR_CAKUPAN);
+  if (!user.satkerId || lintasUnit(user)) {
+    if (!bolehUbah(user, proyek)) throw new ForbiddenException(BUKAN_PENGUBAH);
     return;
   }
-  if (user.balaiId !== proyek.balaiId)
-    throw new ForbiddenException('Proyek ini milik balai lain');
-  if (!user.satkerId) return;
   if (!proyek.satkerBolehUbahPaket)
     throw new ForbiddenException('Balai belum mengizinkan satker mengubah paket proyek ini');
   // undefined = paket baru; paket lama harus milik satker akun ini.

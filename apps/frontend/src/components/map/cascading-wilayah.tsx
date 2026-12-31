@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import {
@@ -10,207 +10,116 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { wilayahApi, WilayahItem } from "@/lib/wilayah-api";
+import { namaBiasa } from "@/lib/form-item-width";
+import { wilayahApi, type WilayahItem } from "@/lib/wilayah-api";
 
-export interface WilayahValue {
-  provinceId?: string;
-  provinceName?: string;
-  cityId?: string;
-  cityName?: string;
-  districtId?: string;
-  districtName?: string;
-  villageId?: string;
-  villageName?: string;
-}
+/** Provinsi sampai desa; pilihan tiap tingkat mengikuti tingkat di atasnya. */
+const TINGKAT = [
+  { kunci: "province", label: "Provinsi", muat: () => wilayahApi.getProvinces() },
+  { kunci: "city", label: "Kota/Kabupaten", muat: (induk: string) => wilayahApi.getRegencies(induk) },
+  { kunci: "district", label: "Kecamatan", muat: (induk: string) => wilayahApi.getDistricts(induk) },
+  { kunci: "village", label: "Desa/Kelurahan", muat: (induk: string) => wilayahApi.getVillages(induk) },
+] as const;
+type Kunci = (typeof TINGKAT)[number]["kunci"];
+export type WilayahValue = Partial<Record<`${Kunci}${"Id" | "Name"}`, string>>;
 
-interface Props {
+const sampaiTingkat = (w: WilayahValue, n: number): WilayahValue =>
+  Object.fromEntries(
+    TINGKAT.flatMap(({ kunci }, i) =>
+      (["Id", "Name"] as const).map((x) => [`${kunci}${x}`, i < n ? w[`${kunci}${x}`] : undefined]),
+    ),
+  );
+/** Wilayah selalu diganti seluruhnya: tingkat yang tidak ada = kosong lagi. */
+export const wilayahPenuh = (w: WilayahValue) => sampaiTingkat(w, TINGKAT.length);
+
+export function CascadingWilayah({
+  value,
+  onChange,
+  labels,
+}: {
   value: WilayahValue;
   onChange: (value: WilayahValue) => void;
-  // Label tiap tingkat — bisa diganti admin dari Form Proyek (subLabels).
-  labels?: Partial<Record<"province" | "city" | "district" | "village", string>>;
+  /** Nama tiap tingkat, bisa diganti admin dari Form Proyek (subLabels). */
+  labels?: Partial<Record<Kunci, string>>;
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      {TINGKAT.map((t, i) => (
+        <PilihTingkat
+          key={t.kunci}
+          label={labels?.[t.kunci] ?? t.label}
+          muat={t.muat}
+          induk={i ? value[`${TINGKAT[i - 1].kunci}Id`] : ""}
+          id={value[`${t.kunci}Id`]}
+          nama={value[`${t.kunci}Name`]}
+          onPilih={(x) =>
+            onChange({ ...sampaiTingkat(value, i), [`${t.kunci}Id`]: x.id, [`${t.kunci}Name`]: x.name })
+          }
+        />
+      ))}
+    </div>
+  );
 }
 
-export function CascadingWilayah({ value, onChange, labels }: Props) {
-  const [provinces, setProvinces] = useState<WilayahItem[]>([]);
-  const [regencies, setRegencies] = useState<WilayahItem[]>([]);
-  const [districts, setDistricts] = useState<WilayahItem[]>([]);
-  const [villages, setVillages] = useState<WilayahItem[]>([]);
-  const [loading, setLoading] = useState({
-    province: false,
-    regency: false,
-    district: false,
-    village: false,
-  });
-
-  // Load provinsi sekali di awal
+function PilihTingkat({
+  label,
+  muat,
+  induk,
+  id,
+  nama,
+  onPilih,
+}: {
+  label: string;
+  muat: (induk: string) => Promise<WilayahItem[]>;
+  /** Tingkat di atasnya; undefined = belum dipilih. */
+  induk: string | undefined;
+  id?: string;
+  nama?: string;
+  onPilih: (x: WilayahItem) => void;
+}) {
+  const isian = useId();
+  const [data, setData] = useState<{ induk: string; daftar: WilayahItem[] } | null>(null);
   useEffect(() => {
-    setLoading((p) => ({ ...p, province: true }));
-    wilayahApi
-      .getProvinces()
-      .then(setProvinces)
-      .finally(() => setLoading((p) => ({ ...p, province: false })));
-  }, []);
-
-  // Load kota saat provinsi berubah
-  useEffect(() => {
-    if (!value.provinceId) {
-      setRegencies([]);
-      return;
-    }
-    setLoading((p) => ({ ...p, regency: true }));
-    wilayahApi
-      .getRegencies(value.provinceId)
-      .then(setRegencies)
-      .finally(() => setLoading((p) => ({ ...p, regency: false })));
-  }, [value.provinceId]);
-
-  // Load kecamatan saat kota berubah
-  useEffect(() => {
-    if (!value.cityId) {
-      setDistricts([]);
-      return;
-    }
-    setLoading((p) => ({ ...p, district: true }));
-    wilayahApi
-      .getDistricts(value.cityId)
-      .then(setDistricts)
-      .finally(() => setLoading((p) => ({ ...p, district: false })));
-  }, [value.cityId]);
-
-  // Load desa saat kecamatan berubah
-  useEffect(() => {
-    if (!value.districtId) {
-      setVillages([]);
-      return;
-    }
-    setLoading((p) => ({ ...p, village: true }));
-    wilayahApi
-      .getVillages(value.districtId)
-      .then(setVillages)
-      .finally(() => setLoading((p) => ({ ...p, village: false })));
-  }, [value.districtId]);
-
-  // Nama ditampilkan langsung dari value: kalau wilayah diisi otomatis dari
-  // peta, nilainya masuk sebelum daftar pilihan selesai dimuat dan Select
-  // tidak memperbarui teksnya sendiri (tampil kosong walau sudah terisi).
+    if (induk == null) return;
+    let batal = false;
+    muat(induk)
+      .catch(() => [])
+      .then((daftar) => !batal && setData({ induk, daftar }));
+    return () => {
+      batal = true;
+    };
+  }, [induk, muat]);
+  const daftar = data?.induk === induk ? data?.daftar : undefined;
   return (
-    <div className="grid grid-cols-2 gap-4">
-      <div className="space-y-2">
-        <Label className="text-xs flex items-center gap-1.5">
-          {labels?.province ?? "Provinsi"}{" "}
-          {loading.province && <Loader2 size={11} className="animate-spin" />}
-        </Label>
-        <Select
-          value={value.provinceId || ""}
-          onValueChange={(id) => {
-            const item = provinces.find((p) => p.id === id);
-            onChange({ provinceId: id, provinceName: item?.name });
-          }}
+    <div className="min-w-0 space-y-2">
+      <Label htmlFor={isian}>
+        {label}
+        {induk != null && !daftar && <Loader2 size={12} className="animate-spin" aria-label="Memuat" />}
+      </Label>
+      <Select
+        value={id || ""}
+        disabled={induk == null}
+        onValueChange={(x) => {
+          const item = daftar?.find((w) => w.id === x);
+          if (item) onPilih(item);
+        }}
+      >
+        <SelectTrigger
+          id={isian}
+          className="h-10 w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1"
         >
-          <SelectTrigger className="h-9 text-xs">
-            <SelectValue placeholder="Pilih provinsi">{value.provinceId ? value.provinceName : undefined}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {provinces.map((p) => (
-              <SelectItem key={p.id} value={p.id}>
-                {p.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      <div className="space-y-2">
-        <Label className="text-xs flex items-center gap-1.5">
-          {labels?.city ?? "Kota/Kabupaten"}{" "}
-          {loading.regency && <Loader2 size={11} className="animate-spin" />}
-        </Label>
-        <Select
-          value={value.cityId || ""}
-          disabled={!value.provinceId}
-          onValueChange={(id) => {
-            const item = regencies.find((r) => r.id === id);
-            onChange({
-              ...value,
-              cityId: id,
-              cityName: item?.name,
-              districtId: undefined,
-              districtName: undefined,
-              villageId: undefined,
-              villageName: undefined,
-            });
-          }}
-        >
-          <SelectTrigger className="h-9 text-xs">
-            <SelectValue placeholder="Pilih kota/kabupaten">{value.cityId ? value.cityName : undefined}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {regencies.map((r) => (
-              <SelectItem key={r.id} value={r.id}>
-                {r.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      <div className="space-y-2">
-        <Label className="text-xs flex items-center gap-1.5">
-          {labels?.district ?? "Kecamatan"}{" "}
-          {loading.district && <Loader2 size={11} className="animate-spin" />}
-        </Label>
-        <Select
-          value={value.districtId || ""}
-          disabled={!value.cityId}
-          onValueChange={(id) => {
-            const item = districts.find((d) => d.id === id);
-            onChange({
-              ...value,
-              districtId: id,
-              districtName: item?.name,
-              villageId: undefined,
-              villageName: undefined,
-            });
-          }}
-        >
-          <SelectTrigger className="h-9 text-xs">
-            <SelectValue placeholder="Pilih kecamatan">{value.districtId ? value.districtName : undefined}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {districts.map((d) => (
-              <SelectItem key={d.id} value={d.id}>
-                {d.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      <div className="space-y-2">
-        <Label className="text-xs flex items-center gap-1.5">
-          {labels?.village ?? "Desa/Kelurahan"}{" "}
-          {loading.village && <Loader2 size={11} className="animate-spin" />}
-        </Label>
-        <Select
-          value={value.villageId || ""}
-          disabled={!value.districtId}
-          onValueChange={(id) => {
-            const item = villages.find((v) => v.id === id);
-            onChange({ ...value, villageId: id, villageName: item?.name });
-          }}
-        >
-          <SelectTrigger className="h-9 text-xs">
-            <SelectValue placeholder="Pilih desa/kelurahan">{value.villageId ? value.villageName : undefined}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {villages.map((v) => (
-              <SelectItem key={v.id} value={v.id}>
-                {v.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+          {/* Nama langsung dari nilainya: wilayah yang terisi dari peta masuk
+              sebelum daftar pilihannya selesai dimuat. */}
+          <SelectValue placeholder={`Pilih ${namaBiasa(label)}`}>{id ? nama : undefined}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {daftar?.map((w) => (
+            <SelectItem key={w.id} value={w.id}>
+              {w.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

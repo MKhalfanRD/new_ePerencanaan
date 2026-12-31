@@ -1,6 +1,5 @@
 import {
   IsArray,
-  IsBoolean,
   IsEnum,
   IsInt,
   IsNumber,
@@ -12,10 +11,13 @@ import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { FormValueDto } from '../../proyek/dto/preview-skor.dto';
 
-/** Rincian 1 tahun (alokasi RENCANA): komponen, volume RO/IRO & rupiah per
- * sumber dana. */
+/** Rincian 1 tahun (alokasi RENCANA): RO, indikator, komponen, volume & rupiah
+ * per sumber dana. Isinya diperiksa cekTahunPaket. */
 export class PaketAlokasiDto {
   @ApiProperty({ example: 2026 }) @IsInt() tahun: number;
+  @ApiProperty({ example: '7691.CBG.001' }) @IsOptional() @IsString() roId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() indikatorRoId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() satuanIro?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() komponenId?: string;
   @ApiPropertyOptional() @IsOptional() @IsNumber() volumeRo?: number;
   @ApiPropertyOptional() @IsOptional() @IsNumber() volumeIro?: number;
@@ -31,8 +33,6 @@ export class PaketInputDto {
   // kodePaket sengaja tidak ada di sini — digenerate otomatis di service.
   @ApiProperty() @IsString() name: string;
 
-  @ApiProperty({ example: '005' }) @IsString() roId: string;
-
   @ApiPropertyOptional() @IsOptional() @IsString() satkerId?: string;
 
   @ApiPropertyOptional({ description: 'id Kategori Paket' }) @IsOptional() @IsString() kategoriId?: string;
@@ -43,13 +43,6 @@ export class PaketInputDto {
   @IsString({ each: true })
   lokasiRo?: string[];
 
-  // 1 Indikator RO per paket; volumenya diisi per tahun (PaketAlokasiDto).
-  @ApiPropertyOptional() @IsOptional() @IsString() indikatorRoId?: string;
-  @ApiPropertyOptional() @IsOptional() @IsString() satuanIro?: string;
-
-  @ApiPropertyOptional() @IsOptional() @IsInt() tahunMulai?: number;
-  @ApiPropertyOptional() @IsOptional() @IsInt() tahunSelesai?: number;
-
   @ApiPropertyOptional({ type: [PaketAlokasiDto] })
   @IsOptional()
   @IsArray()
@@ -57,7 +50,6 @@ export class PaketInputDto {
   @Type(() => PaketAlokasiDto)
   alokasi?: PaketAlokasiDto[];
 
-  @ApiPropertyOptional() @IsOptional() @IsBoolean() lokasiSamaProyek?: boolean;
   @ApiPropertyOptional({ enum: ['TITIK', 'GARIS', 'POLIGON'] })
   @IsOptional()
   @IsEnum(['TITIK', 'GARIS', 'POLIGON'])

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Upload,
@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -40,7 +41,8 @@ import {
 } from "@/components/ui/select";
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { KolomTemplate, unduhTemplate } from "@/lib/template-excel";
+import { type TemplateExcel, unduhTemplate } from "@/lib/template-excel";
+import { useAuthStore } from "@/store/auth";
 
 interface MatchedBalai {
   excelName: string;
@@ -53,7 +55,9 @@ interface UnmatchedBalai {
 }
 interface NilaiAlokasi {
   tahun: number;
+  ro: string;
   komponen: string;
+  iro: string;
   volRo: number | null;
   volIro: number | null;
   rm: number;
@@ -71,6 +75,8 @@ interface Duplikat {
   namaPaket: string;
   tahun: number;
   alasan: string;
+  /** Ada isi di Excel yang berbeda dengan pembandingnya. */
+  beda: boolean;
   sumberLama: string;
   lama: NilaiAlokasi;
   excel: NilaiAlokasi;
@@ -134,6 +140,7 @@ interface CommitResult {
   skippedDuplikat: number;
   skipped: number;
   commitErrors: ParseError[];
+  info: string[];
   hasil: HasilProyek[];
 }
 
@@ -152,7 +159,9 @@ interface Props {
 
 const KOLOM_BANDING: [keyof NilaiAlokasi, string][] = [
   ["tahun", "Tahun"],
+  ["ro", "RO"],
   ["komponen", "Komponen"],
+  ["iro", "Indikator RO"],
   ["volRo", "Vol RO"],
   ["volIro", "Vol IRO"],
   ["rm", "RM"],
@@ -179,12 +188,12 @@ function TabelBanding({ d }: { d: Duplikat }) {
           <th className="text-left p-1.5 font-medium w-24"></th>
           <th className="text-left p-1.5 font-medium">{d.sumberLama}</th>
           <th className="text-left p-1.5 font-medium">
-            Excel {d.sheet} baris #{d.excelRowNumber}
+            Excel {d.sheet} baris {d.excelRowNumber}
           </th>
         </tr>
       </thead>
       <tbody className="divide-y">
-        {KOLOM_BANDING.map(([k, label]) => {
+        {KOLOM_BANDING.filter(([k]) => k !== "kpbu" || d.lama.kpbu || d.excel.kpbu).map(([k, label]) => {
           const beda = d.lama[k] !== d.excel[k];
           return (
             <tr key={k} className={beda ? "bg-warn/12" : undefined}>
@@ -210,39 +219,48 @@ function Angka({ n, label, warna }: { n: number; label: string; warna?: string }
   );
 }
 
-function RencanaPanel({ items }: { items: RencanaProyek[] }) {
+const jumlahAlokasi = (daftar: RencanaProyek[]) =>
+  daftar.reduce((s, r) => s + r.paket.reduce((x, p) => x + p.tahun.length, 0), 0);
+
+function RencanaPanel({
+  items,
+  dilewati,
+}: {
+  items: RencanaProyek[];
+  dilewati: (r: RencanaProyek) => boolean;
+}) {
   const [batas, setBatas] = useState(30);
+  const tanda = (r: RencanaProyek): [string, string] =>
+    dilewati(r)
+      ? ["Dilewati", "bg-muted text-muted-foreground"]
+      : r.aksi === "baru"
+        ? ["Proyek baru", "bg-ok/10 text-ok"]
+        : [r.paket.some((p) => p.baru) ? "Tambah paket" : "Tambah tahun", "bg-info/10 text-info"];
   return (
     <div className="overflow-hidden rounded-xl border bg-card">
       <div className="px-4 py-3">
         <p className="text-sm font-semibold">Rencana import ({items.length.toLocaleString("id-ID")} proyek)</p>
         <p className="text-xs text-muted-foreground">
-          Belum ada data tersimpan. Periksa daftar ini, lalu klik Import sekarang
-          untuk menyetujui.
+          Proyek baru masuk sebagai draf. Isian proyek yang sudah ada tidak diubah.
         </p>
       </div>
       <ul className="divide-y border-t max-h-80 overflow-y-auto">
         {items.slice(0, batas).map((r, i) => (
           <li key={i} className="space-y-1 px-4 py-3 text-[13px]">
             <div className="flex items-start gap-2.5">
-              <span
-                className={cn(
-                  "shrink-0 rounded-full px-2.5 py-0.5 text-xs",
-                  r.aksi === "baru" ? "bg-ok/10 text-ok" : "bg-info/10 text-info",
-                )}
-              >
-                {r.aksi === "baru" ? "Proyek baru" : "Tambah tahun"}
+              <span className={cn("w-26 shrink-0 rounded-full py-0.5 text-center text-xs", tanda(r)[1])}>
+                {tanda(r)[0]}
               </span>
               <div className="min-w-0">
-                <p className="truncate font-semibold">{r.namaProyek}</p>
+                <p className="truncate font-semibold" title={r.namaProyek}>{r.namaProyek}</p>
                 <p className="text-muted-foreground truncate">
                   {r.balaiName} · kegiatan {r.kegiatan}
                 </p>
               </div>
             </div>
-            <ul className="space-y-0.5 pl-24 text-muted-foreground">
+            <ul className="space-y-0.5 text-muted-foreground sm:pl-28.5">
               {r.paket.map((pk, j) => (
-                <li key={j} className="truncate">
+                <li key={j} className="truncate" title={pk.nama}>
                   {pk.baru ? "Paket baru" : "Tambah tahun"}: {pk.nama} ·{" "}
                   {pk.tahun.join(", ")}
                 </li>
@@ -267,83 +285,155 @@ function RencanaPanel({ items }: { items: RencanaProyek[] }) {
   );
 }
 
-function DuplikatPanel({ items }: { items: Duplikat[] }) {
+/** Baris yang sudah ada. Yang isinya berbeda langsung terbuka karena perlu dicek. */
+function DuplikatPanel({ items, beda }: { items: Duplikat[]; beda: boolean }) {
+  const [terbuka, setTerbuka] = useState(beda);
   const [buka, setBuka] = useState<number | null>(null);
   // File Renstra bisa ribuan duplikat — tampilkan bertahap.
   const [batas, setBatas] = useState(50);
+  if (!items.length) return null;
+  const garis = beda ? "border-warn/35" : "";
   return (
-    <div className="rounded-lg border border-warn/35 bg-warn/12 overflow-hidden">
-      <div className="flex items-center gap-2 p-3">
-        <AlertTriangle size={15} className="text-warn-ink" />
-        <span className="text-sm font-medium text-warn-ink">
-          {items.length} alokasi duplikat, tidak diimpor
+    <div className={cn("rounded-lg border overflow-hidden", garis, beda && "bg-warn/12")}>
+      <button
+        type="button"
+        aria-expanded={terbuka}
+        onClick={() => setTerbuka(!terbuka)}
+        className="flex w-full items-start justify-between gap-3 p-3 text-left transition-colors hover:bg-accent/60"
+      >
+        <span className="flex min-w-0 items-start gap-2">
+          {beda ? (
+            <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warn-ink" />
+          ) : (
+            <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="min-w-0">
+            <span className={cn("block text-sm font-medium", beda && "text-warn-ink")}>
+              {items.length.toLocaleString("id-ID")} baris sudah ada
+              {beda ? ", tetapi isinya berbeda" : " dengan isi yang sama, jadi dilewati"}
+            </span>
+            {beda && (
+              <span className="block text-xs text-warn-ink">
+                Baris ini tidak diimpor dan data lamanya tidak diubah. Kalau isi Excel yang benar, ubah lewat
+                form proyeknya.
+              </span>
+            )}
+          </span>
         </span>
-      </div>
-      <ul className="divide-y border-t border-warn/35 bg-white max-h-80 overflow-y-auto">
-        {items.slice(0, batas).map((d, i) => (
-          <li key={i} className="p-2.5 text-xs">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="font-medium truncate">
-                  {d.sheet} #{d.excelRowNumber} · {d.namaPaket}
-                </p>
-                <p className="text-muted-foreground truncate">
-                  {d.namaProyek} · {d.balaiName}
-                </p>
-                <p className="text-warn-ink mt-0.5">{d.alasan}</p>
+        <span className={cn("shrink-0 text-xs underline", beda ? "text-warn-ink" : "text-muted-foreground")}>
+          {terbuka ? "Tutup" : "Lihat daftarnya"}
+        </span>
+      </button>
+      {terbuka && (
+        <ul className={cn("divide-y border-t bg-card max-h-80 overflow-y-auto", garis)}>
+          {items.slice(0, batas).map((d, i) => (
+            <li key={i} className="p-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-medium truncate">
+                    {d.sheet} baris {d.excelRowNumber} · {d.namaPaket}
+                  </p>
+                  <p className="text-muted-foreground truncate">
+                    {d.namaProyek} · {d.balaiName}
+                  </p>
+                  <p className={cn("mt-0.5", beda ? "text-warn-ink" : "text-muted-foreground")}>{d.alasan}</p>
+                </div>
+                {beda && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs shrink-0"
+                    onClick={() => setBuka(buka === i ? null : i)}
+                  >
+                    {buka === i ? "Tutup" : "Lihat detail"}
+                  </Button>
+                )}
               </div>
+              {buka === i && <TabelBanding d={d} />}
+            </li>
+          ))}
+          {items.length > batas && (
+            <li className="p-2 text-center">
               <Button
                 size="sm"
-                variant="outline"
-                className="h-7 text-xs shrink-0"
-                onClick={() => setBuka(buka === i ? null : i)}
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => setBatas((b) => b + 50)}
               >
-                {buka === i ? "Tutup" : "Lihat detail"}
+                Tampilkan lagi ({items.length - batas} tersisa)
               </Button>
-            </div>
-            {buka === i && <TabelBanding d={d} />}
-          </li>
-        ))}
-        {items.length > batas && (
-          <li className="p-2 text-center">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-7 text-xs"
-              onClick={() => setBatas((b) => b + 50)}
-            >
-              Tampilkan lagi ({items.length - batas} tersisa)
-            </Button>
-          </li>
-        )}
-      </ul>
+            </li>
+          )}
+        </ul>
+      )}
     </div>
   );
 }
 
-function downloadErrorsToExcel(errors: ParseError[], filename: string) {
+function unduhGagal(errors: ParseError[]) {
   const rows = errors.map((e) => ({
     Sheet: e.sheet ?? "",
     "Baris Excel": e.excelRowNumber,
     "Nama Proyek": e.namaProyek,
     Balai: e.balaiName,
-    "Alasan Gagal": e.reason,
+    Alasan: e.reason,
   }));
   const ws = XLSX.utils.json_to_sheet(rows);
   ws["!cols"] = [{ wch: 10 }, { wch: 12 }, { wch: 40 }, { wch: 30 }, { wch: 50 }];
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Data Error");
-  XLSX.writeFile(wb, `${filename}-${Date.now()}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, "Belum masuk");
+  XLSX.writeFile(wb, "baris-belum-masuk.xlsx");
+}
+
+/** Baris yang tidak bisa masuk beserta alasannya, dibuka kalau perlu. */
+function GagalPanel({ errors }: { errors: ParseError[] }) {
+  const [buka, setBuka] = useState(false);
+  return (
+    <div className="rounded-lg border border-destructive/30 bg-destructive/10 overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={buka}
+        onClick={() => setBuka(!buka)}
+        className="w-full flex items-center justify-between gap-3 p-3 text-left hover:bg-destructive/10 transition-colors"
+      >
+        <span className="flex items-center gap-2 text-sm font-medium text-destructive">
+          <AlertTriangle size={15} className="shrink-0" />
+          {errors.length.toLocaleString("id-ID")} baris tidak bisa diimpor
+        </span>
+        <span className="shrink-0 text-xs text-destructive underline">
+          {buka ? "Tutup" : "Lihat alasannya"}
+        </span>
+      </button>
+      {buka && (
+        <div className="border-t border-destructive/30 bg-card">
+          <ErrorTable errors={errors} />
+          <div className="p-2 border-t border-destructive/30">
+            <Button size="sm" variant="outline" className="w-full text-xs h-8" onClick={() => unduhGagal(errors)}>
+              <Download size={12} className="mr-1.5" /> Unduh daftarnya
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InfoPanel({ items }: { items: string[] }) {
+  if (!items.length) return null;
+  return (
+    <div className="rounded-lg border border-primary/30 bg-primary-soft p-3 flex gap-2.5">
+      <Info size={15} className="text-primary-ink shrink-0 mt-0.5" />
+      <ul className="min-w-0 text-xs text-primary-ink space-y-1 break-words">
+        {items.map((t) => (
+          <li key={t}>{t}</li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 // Tabel error dengan pagination — supaya tidak crash render ribuan baris
-function ErrorTable({
-  errors,
-  showBalai = true,
-}: {
-  errors: ParseError[];
-  showBalai?: boolean;
-}) {
+function ErrorTable({ errors }: { errors: ParseError[] }) {
   const [page, setPage] = useState(1);
   const perPage = 25;
   const totalPages = Math.ceil(errors.length / perPage);
@@ -356,28 +446,24 @@ function ErrorTable({
     <div>
       <div className="max-h-56 overflow-y-auto">
         <table className="w-full text-xs">
-          <thead className="sticky top-0 bg-destructive/10">
+          <thead className="sticky top-0 bg-tier-1">
             <tr>
               <th className="text-left p-2 font-medium">Baris</th>
               <th className="text-left p-2 font-medium">Proyek</th>
-              {showBalai && (
-                <th className="text-left p-2 font-medium">Balai</th>
-              )}
+              <th className="hidden text-left p-2 font-medium sm:table-cell">Balai</th>
               <th className="text-left p-2 font-medium">Alasan</th>
             </tr>
           </thead>
           <tbody className="divide-y">
             {pageData.map((e, i) => (
               <tr key={i}>
-                <td className="p-2 text-muted-foreground">
-                  {e.sheet && `${e.sheet} `}#{e.excelRowNumber}
+                <td className="p-2 whitespace-nowrap text-muted-foreground">
+                  {e.sheet && `${e.sheet} · `}{e.excelRowNumber}
                 </td>
-                <td className="p-2 truncate max-w-[120px]">{e.namaProyek}</td>
-                {showBalai && (
-                  <td className="p-2 truncate max-w-[100px] text-muted-foreground">
-                    {e.balaiName}
-                  </td>
-                )}
+                <td className="p-2 truncate max-w-[120px]" title={e.namaProyek}>{e.namaProyek}</td>
+                <td className="hidden p-2 truncate max-w-[120px] text-muted-foreground sm:table-cell" title={e.balaiName}>
+                  {e.balaiName}
+                </td>
                 <td className="p-2 text-destructive">{e.reason}</td>
               </tr>
             ))}
@@ -385,14 +471,14 @@ function ErrorTable({
         </table>
       </div>
       {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2 p-2 border-t bg-white">
+        <div className="flex items-center justify-center gap-2 p-2 border-t">
           <Button
             size="sm"
             variant="ghost"
             className="h-7 text-xs px-2"
             disabled={page === 1}
             onClick={() => setPage(1)}
-            title="Halaman pertama"
+            aria-label="Halaman pertama"
           >
             <ChevronsLeft size={13} />
           </Button>
@@ -423,7 +509,7 @@ function ErrorTable({
             className="h-7 text-xs px-2"
             disabled={page === totalPages}
             onClick={() => setPage(totalPages)}
-            title="Halaman terakhir"
+            aria-label="Halaman terakhir"
           >
             <ChevronsRight size={13} />
           </Button>
@@ -447,16 +533,36 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
   );
   const [committing, setCommitting] = useState(false);
   const [result, setResult] = useState<CommitResult | null>(null);
-  const [showParseErrors, setShowParseErrors] = useState(false);
-  const [showCommitErrors, setShowCommitErrors] = useState(false);
+  // Template mengikuti form kegiatannya. Akun satu kegiatan tidak perlu memilih.
+  const user = useAuthStore((st) => st.user);
+  const akunKegiatanId = user?.kegiatanId ?? (user?.balaiId ? user.balaiKegiatanId : null) ?? "";
+  const [kegiatanList, setKegiatanList] = useState<{ id: string; code: string; name: string }[]>([]);
+  const [kegiatanId, setKegiatanId] = useState("");
+  const [mengunduh, setMengunduh] = useState(false);
+  useEffect(() => {
+    if (open && !akunKegiatanId) api.get("/master/kegiatan").then((r) => setKegiatanList(r.data)).catch(() => {});
+  }, [open, akunKegiatanId]);
+
+  const unduh = async () => {
+    setMengunduh(true);
+    try {
+      const { data } = await api.get<Omit<TemplateExcel, "nama"> & { kegiatan: string }>("/import/template", {
+        params: { kegiatanId: akunKegiatanId || kegiatanId },
+      });
+      await unduhTemplate({ ...data, nama: `template-proyek-${data.kegiatan}` });
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || "Template gagal diunduh. Coba lagi");
+    } finally {
+      setMengunduh(false);
+    }
+  };
+
   const reset = () => {
     setStep("upload");
     setFile(null);
     setPreview(null);
     setResolutions({});
     setResult(null);
-    setShowParseErrors(false);
-    setShowCommitErrors(false);
   };
 
   const handleClose = () => {
@@ -484,17 +590,12 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
       setPreview(res.data);
 
       const initialResolutions: Record<string, Resolution> = {};
-      for (const u of res.data.unmatched) {
-        initialResolutions[u.excelName] =
-          u.suggestions.length > 0
-            ? {
-                excelName: u.excelName,
-                useExistingBalaiId: u.suggestions[0].id,
-              }
-            : res.data.bolehBuatBalai
-              ? { excelName: u.excelName, createNew: true }
-              : { excelName: u.excelName };
-      }
+      // Hanya yang hampir sama (salah ketik) dipilihkan; sisanya dilewati sampai dipilih.
+      for (const { excelName, suggestions: [mirip] } of res.data.unmatched)
+        initialResolutions[excelName] = {
+          excelName,
+          useExistingBalaiId: mirip?.score >= 0.75 ? mirip.id : undefined,
+        };
       setResolutions(initialResolutions);
 
       setStep("balai");
@@ -548,6 +649,15 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
     router.push(`/proyek?id=${id}`);
   };
 
+  // Balai yang belum dikenali dan dipilih "Lewati": proyeknya tidak ikut masuk.
+  const dilewati = (r: RencanaProyek) => {
+    const pilihan = resolutions[r.balaiName];
+    return !!pilihan && !pilihan.createNew && !pilihan.useExistingBalaiId;
+  };
+  const masuk = preview?.rencana.filter((r) => !dilewati(r)) ?? [];
+  const gagal = [...(preview?.parseErrors ?? []), ...(result?.commitErrors ?? [])];
+  const infoBaru = result?.info.filter((t) => !preview?.info.includes(t)) ?? [];
+
   return (
     <Dialog
       open={open}
@@ -566,11 +676,11 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
             </span>
             <div className="min-w-0">
               <DialogTitle className="text-lg font-semibold">Import proyek dari Excel</DialogTitle>
-              <p className="text-[13.5px] text-muted-foreground">
-                {step === "upload" && "Upload file Excel rekapitulasi rencana anggaran"}
-                {step === "balai" && "Periksa balai & alokasi duplikat"}
+              <DialogDescription className="text-[13.5px]">
+                {step === "upload" && "Unggah file Excel. Isinya diperiksa dulu sebelum disimpan."}
+                {step === "balai" && "Belum ada yang tersimpan. Periksa isinya, lalu klik Import sekarang."}
                 {step === "done" && "Import selesai"}
-              </p>
+              </DialogDescription>
             </div>
           </div>
         </DialogHeader>
@@ -581,20 +691,46 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
             <div className="space-y-4">
               <div className="flex gap-2.5 rounded-xl bg-tier-1 px-4 py-3">
                 <Info size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
-                <div className="space-y-2.5">
-                <p className="text-[13.5px]">
-                  Belum punya file? Unduh Template Excel, isi sheet pertama, lalu
-                  upload di bawah. Penjelasan kolom ada di sheet
-                  &quot;Petunjuk&quot;.
-                </p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-8 text-xs"
-                  onClick={() => unduhTemplate({ nama: "template-excel", kolom: KOLOM_DB })}
-                >
-                  <Download size={12} className="mr-1.5" /> Template Excel
-                </Button>
+                <div className="min-w-0 flex-1 space-y-2.5">
+                  <p className="text-[13.5px]">
+                    Belum punya file? Unduh templatenya, isi sheet Data, lalu unggah di
+                    bawah. Kolomnya mengikuti form proyek kegiatan{" "}
+                    {akunKegiatanId || "yang dipilih"}. Aset dan Kinerja serta dokumen tetap
+                    diisi lewat form.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {!akunKegiatanId && (
+                      <Select value={kegiatanId} onValueChange={setKegiatanId}>
+                        <SelectTrigger
+                          aria-label="Kegiatan untuk template"
+                          className="h-8 w-full bg-card text-xs sm:w-80"
+                        >
+                          <SelectValue placeholder="Pilih kegiatan" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {kegiatanList.map((k) => (
+                            <SelectItem key={k.id} value={k.id}>
+                              {k.code} · {k.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-xs"
+                      disabled={mengunduh || !(akunKegiatanId || kegiatanId)}
+                      onClick={unduh}
+                    >
+                      {mengunduh ? (
+                        <Loader2 size={12} className="mr-1.5 animate-spin" />
+                      ) : (
+                        <Download size={12} className="mr-1.5" />
+                      )}
+                      Unduh template
+                    </Button>
+                  </div>
                 </div>
               </div>
               <div
@@ -632,7 +768,8 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
                   {file ? file.name : "Klik atau seret file Excel ke sini"}
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Format DB.xlsx (+ kolom Tahun) atau Kertas Kerja Renstra · .xlsx
+                  Template di atas, hasil Export Excel yang sudah ditambah, format DB.xlsx dengan kolom
+                  Tahun, atau Kertas Kerja Renstra
                 </p>
               </div>
 
@@ -652,6 +789,7 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
                     variant="ghost"
                     size="icon"
                     className="h-7 w-7"
+                    aria-label="Batalkan file ini"
                     onClick={() => setFile(null)}
                   >
                     <X size={14} />
@@ -665,28 +803,77 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
           {step === "balai" && preview && (
             <div className="space-y-5">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <Angka n={preview.summary.totalProyek} label="Total proyek" />
-                <Angka n={preview.summary.totalProyekBaru} label="Proyek baru" warna="text-ok" />
-                <Angka n={preview.summary.totalAlokasiBaru} label="Alokasi masuk" />
-                <Angka n={preview.summary.totalDuplikat} label="Duplikat" warna="text-warn-ink" />
+                <Angka n={masuk.filter((r) => r.aksi === "baru").length} label="Proyek baru" warna="text-ok" />
+                <Angka n={masuk.filter((r) => r.aksi !== "baru").length} label="Proyek ditambah" />
+                <Angka n={jumlahAlokasi(masuk)} label="Alokasi masuk" />
+                <Angka
+                  n={preview.summary.totalDuplikat}
+                  label="Sudah ada"
+                  warna={preview.duplikat.some((d) => d.beda) ? "text-warn-ink" : undefined}
+                />
               </div>
 
-              {preview.info.length > 0 && (
-                <div className="rounded-lg border border-primary/30 bg-primary-soft p-3 flex gap-2.5">
-                  <Info size={15} className="text-primary-ink shrink-0 mt-0.5" />
-                  <ul className="text-xs text-primary-ink space-y-1">
-                    {preview.info.map((t) => (
-                      <li key={t}>{t}</li>
-                    ))}
-                  </ul>
+              {preview.unmatched.length > 0 && (
+                <div className="space-y-3 rounded-xl border border-warn/35 p-4">
+                  <div className="flex gap-2">
+                    <AlertCircle size={15} className="mt-0.5 shrink-0 text-warn-ink" />
+                    <div>
+                      <p className="text-sm font-semibold">
+                        {preview.unmatched.length} balai belum dikenali
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Pilih balai yang dimaksud. Yang dilewati, proyeknya tidak ikut masuk.
+                      </p>
+                    </div>
+                  </div>
+                  {preview.unmatched.map((u) => (
+                    <div key={u.excelName} className="space-y-1.5">
+                      <p className="text-[13px] font-medium">{u.excelName}</p>
+                      <Select
+                        value={
+                          resolutions[u.excelName]?.createNew
+                            ? "CREATE_NEW"
+                            : resolutions[u.excelName]?.useExistingBalaiId?.toString() || "SKIP"
+                        }
+                        onValueChange={(v) => handleResolutionChange(u.excelName, v)}
+                      >
+                        <SelectTrigger
+                          aria-label={`Balai untuk ${u.excelName}`}
+                          className="w-full h-9 text-xs"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {u.suggestions.map((s) => (
+                            <SelectItem key={s.id} value={s.id.toString()}>
+                              {s.name}
+                            </SelectItem>
+                          ))}
+                          {preview.bolehBuatBalai && (
+                            <SelectItem value="CREATE_NEW">
+                              Tambahkan sebagai balai baru
+                            </SelectItem>
+                          )}
+                          <SelectItem value="SKIP">
+                            {preview.bolehBuatBalai
+                              ? "Lewati proyek balai ini"
+                              : "Lewati proyek balai ini (minta admin menambah balainya)"}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ))}
                 </div>
               )}
 
-              {preview.peringatanSaldo?.length > 0 && (
+              {preview.parseErrors.length > 0 && <GagalPanel errors={preview.parseErrors} />}
+              <InfoPanel items={preview.info} />
+
+              {preview.peringatanSaldo.length > 0 && (
                 <div role="status" className="rounded-lg border border-warn/35 bg-warn/12 p-3 flex gap-2.5">
                   <AlertTriangle size={15} className="text-warn-ink shrink-0 mt-0.5" />
                   <div className="text-xs text-warn-ink space-y-1">
-                    <p className="font-semibold">Saldo kegiatan: data tetap bisa diimport</p>
+                    <p className="font-semibold">Saldo kegiatan: data tetap bisa diimpor</p>
                     <ul className="space-y-1">
                       {preview.peringatanSaldo.map((t) => (
                         <li key={t}>{t}</li>
@@ -696,131 +883,33 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
                 </div>
               )}
 
-              {preview.rencana.length > 0 && (
-                <RencanaPanel items={preview.rencana} />
+              {preview.rencana.length > 0 ? (
+                <RencanaPanel items={preview.rencana} dilewati={dilewati} />
+              ) : (
+                <p className="rounded-xl border px-4 py-3 text-[13.5px]">
+                  Tidak ada data baru di file ini.{" "}
+                  {preview.parseErrors.length
+                    ? "Perbaiki baris yang tidak bisa diimpor"
+                    : "Tambahkan baris tahun atau paket baru"}
+                  , lalu unggah lagi.
+                </p>
               )}
 
-              {preview.duplikat.length > 0 && (
-                <DuplikatPanel items={preview.duplikat} />
-              )}
-
-              {preview.summary.totalRowsError > 0 && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/10 overflow-hidden">
-                  <button
-                    onClick={() => setShowParseErrors(!showParseErrors)}
-                    className="w-full flex items-center justify-between p-3 hover:bg-destructive/10 transition-colors"
-                  >
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle size={15} className="text-destructive" />
-                      <span className="text-sm font-medium text-destructive">
-                        {preview.summary.totalRowsError} baris tidak dapat
-                        dibaca
-                      </span>
-                    </div>
-                    <span className="text-xs text-destructive underline">
-                      {showParseErrors ? "Tutup" : "Lihat detail"}
-                    </span>
-                  </button>
-                  {showParseErrors && (
-                    <div className="border-t border-destructive/30 bg-white">
-                      <ErrorTable
-                        errors={preview.parseErrors}
-                        showBalai={false}
-                      />
-                      <div className="p-2 border-t border-destructive/30">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="w-full text-xs h-8"
-                          onClick={() =>
-                            downloadErrorsToExcel(
-                              preview.parseErrors,
-                              "baris-gagal-dibaca",
-                            )
-                          }
-                        >
-                          <Download size={12} className="mr-1.5" /> Download
-                          Daftar Error
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+              {[true, false].map((beda) => (
+                <DuplikatPanel key={String(beda)} beda={beda} items={preview.duplikat.filter((d) => d.beda === beda)} />
+              ))}
 
               {preview.matched.length > 0 && (
                 <div>
                   <div className="flex items-center gap-2 mb-2">
                     <CheckCircle2 size={14} className="text-ok" />
-                    <p className="text-sm font-medium">
-                      {preview.matched.length} balai cocok otomatis
-                    </p>
+                    <p className="text-sm font-medium">Balai yang dikenali</p>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {preview.matched.map((m) => (
-                      <Badge
-                        key={m.excelName}
-                        variant="secondary"
-                        className="text-xs"
-                      >
-                        {m.balaiName}
+                    {[...new Map(preview.matched.map((m) => [m.balaiId, m.balaiName]))].map(([id, nama]) => (
+                      <Badge key={id} variant="secondary" className="max-w-full text-xs">
+                        <span className="truncate">{nama}</span>
                       </Badge>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {preview.unmatched.length > 0 && (
-                <div>
-                  <div className="flex items-center gap-2 mb-3">
-                    <AlertCircle size={14} className="text-warn-ink" />
-                    <p className="text-sm font-medium">
-                      {preview.unmatched.length} balai perlu konfirmasi
-                    </p>
-                  </div>
-                  <div className="space-y-2.5">
-                    {preview.unmatched.map((u) => (
-                      <div
-                        key={u.excelName}
-                        className="rounded-lg border p-3 space-y-2"
-                      >
-                        <p className="text-sm font-medium">{u.excelName}</p>
-                        <Select
-                          value={
-                            resolutions[u.excelName]?.createNew
-                              ? "CREATE_NEW"
-                              : resolutions[
-                                  u.excelName
-                                ]?.useExistingBalaiId?.toString() || "SKIP"
-                          }
-                          onValueChange={(v) =>
-                            handleResolutionChange(u.excelName, v)
-                          }
-                        >
-                          <SelectTrigger className="w-full h-9 text-xs">
-                            <SelectValue placeholder="Pilih tindakan" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {u.suggestions.map((s) => (
-                              <SelectItem key={s.id} value={s.id.toString()}>
-                                Gunakan:{" "}
-                                <span className="font-medium">{s.name}</span>
-                                <span className="text-muted-foreground ml-1">
-                                  ({Math.round(s.score * 100)}% mirip)
-                                </span>
-                              </SelectItem>
-                            ))}
-                            {preview.bolehBuatBalai && (
-                              <SelectItem value="CREATE_NEW">
-                                ➕ Buat balai baru: &quot;{u.excelName}&quot;
-                              </SelectItem>
-                            )}
-                            <SelectItem value="SKIP">
-                              Lewati proyek balai ini (minta admin tambah balai)
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
                     ))}
                   </div>
                 </div>
@@ -835,29 +924,39 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
                 role="status"
                 className={cn(
                   "flex items-start gap-2.5 rounded-xl px-4 py-3 text-[13.5px]",
-                  result.skipped > 0 ? "bg-warn/12 text-warn-ink" : "bg-ok/10 text-ok",
+                  gagal.length || !result.hasil.length ? "bg-warn/12 text-warn-ink" : "bg-ok/10 text-ok",
                 )}
               >
-                {result.skipped > 0 ? (
+                {gagal.length || !result.hasil.length ? (
                   <AlertTriangle size={16} className="mt-0.5 shrink-0" />
                 ) : (
                   <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
                 )}
                 <p>
-                  <b>{result.skipped > 0 ? "Import selesai dengan beberapa error." : "Import berhasil."}</b>{" "}
+                  <b>
+                    {!result.hasil.length
+                      ? "Tidak ada yang masuk."
+                      : gagal.length
+                        ? `Import selesai, ${gagal.length.toLocaleString("id-ID")} baris belum masuk.`
+                        : "Import berhasil."}
+                  </b>{" "}
                   <span className="text-foreground">
-                    {result.createdPaket.toLocaleString("id-ID")} paket baru,{" "}
-                    {result.createdAlokasi.toLocaleString("id-ID")} alokasi masuk.
+                    {result.hasil.length
+                      ? `${result.createdPaket.toLocaleString("id-ID")} paket baru dan ${result.createdAlokasi.toLocaleString("id-ID")} alokasi tersimpan.`
+                      : "Lihat alasannya di bawah, perbaiki filenya, lalu import lagi."}
                   </span>
                 </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <Angka n={result.createdProyek} label="Proyek dibuat" warna="text-ok" />
-                <Angka n={result.updatedProyek} label="Proyek diperbarui" />
-                <Angka n={result.createdAlokasi} label="Alokasi baru" />
-                <Angka n={result.skippedDuplikat} label="Duplikat dilewati" />
+                <Angka n={result.createdProyek} label="Proyek baru" warna="text-ok" />
+                <Angka n={result.updatedProyek} label="Proyek ditambah" />
+                <Angka n={result.createdAlokasi} label="Alokasi masuk" />
+                <Angka n={result.skippedDuplikat} label="Sudah ada" />
               </div>
+
+              {gagal.length > 0 && <GagalPanel errors={gagal} />}
+              <InfoPanel items={infoBaru} />
 
               {result.hasil.length > 0 && (
                 <div className="overflow-hidden rounded-xl border bg-card">
@@ -877,7 +976,7 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
                           <p className="truncate font-semibold">{h.namaProyek}</p>
                           <p className="text-xs text-muted-foreground">
                             <span className="font-mono">{h.kodeProyek}</span> ·{" "}
-                            {h.aksi === "baru" ? "dibuat" : "diperbarui"} · {h.paketBaru} paket baru ·{" "}
+                            {h.aksi === "baru" ? "proyek baru" : "ditambah"} · {h.paketBaru} paket baru ·{" "}
                             {h.alokasiBaru} alokasi
                           </p>
                         </div>
@@ -900,51 +999,11 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
                   )}
                 </div>
               )}
-
-              {result.skipped > 0 && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/10 overflow-hidden">
-                  <button
-                    onClick={() => setShowCommitErrors(!showCommitErrors)}
-                    className="w-full flex items-center justify-between p-3 hover:bg-destructive/10 transition-colors"
-                  >
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle size={15} className="text-destructive" />
-                      <span className="text-sm font-medium text-destructive">
-                        Lihat {result.skipped} data error
-                      </span>
-                    </div>
-                    <span className="text-xs text-destructive underline">
-                      {showCommitErrors ? "Tutup" : "Lihat detail"}
-                    </span>
-                  </button>
-                  {showCommitErrors && (
-                    <div className="border-t border-destructive/30 bg-white">
-                      <ErrorTable errors={result.commitErrors} />
-                      <div className="p-2 border-t border-destructive/30">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="w-full text-xs h-8"
-                          onClick={() =>
-                            downloadErrorsToExcel(
-                              result.commitErrors,
-                              "data-error-saat-import",
-                            )
-                          }
-                        >
-                          <Download size={12} className="mr-1.5" /> Download
-                          Daftar Error
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
         </div>
 
-        <DialogFooter className="shrink-0 border-t bg-background px-6 py-4">
+        <DialogFooter className="mx-0 mb-0 shrink-0 border-t bg-background px-6 py-4">
           {step === "upload" && (
             <>
               <Button variant="outline" onClick={handleClose}>
@@ -967,7 +1026,7 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
               </Button>
               <Button
                 onClick={handleCommit}
-                disabled={committing || preview?.summary.totalAlokasiBaru === 0}
+                disabled={committing || !masuk.length}
               >
                 {committing && (
                   <Loader2 size={15} className="mr-2 animate-spin" />
@@ -994,70 +1053,3 @@ export function ImportExcelDialog({ open, onClose, onSuccess }: Props) {
     </Dialog>
   );
 }
-
-// Format lengkap: urutan kolom = posisi yang dibaca backend (COL di
-// import.service.ts), lalu kolom Tahun di paling kanan (dicari lewat nama).
-const W = { wajib: true };
-const KOLOM_DB: KolomTemplate[] = [
-  { label: "KodeProyek", keterangan: "Kosong = dibuat otomatis. Baris lanjutan proyek yang sama: kolom proyek boleh kosong" },
-  { label: "Nama Proyek", ...W, contoh: "Bendungan A" },
-  { label: "KdBalai", ...W, contoh: 1, keterangan: "ID balai (kdbalai)" },
-  { label: "Balai", contoh: "BALAI WILAYAH SUNGAI SUMATERA I" },
-  { label: "Kewenangan", contoh: "PUSAT" },
-  { label: "Pola_Rencana (sebelum studi layak)" },
-  { label: "StudiLayak", contoh: 2020, keterangan: "Tahun" },
-  { label: "DED", contoh: 2022, keterangan: "Tahun" },
-  { label: "LARAP", contoh: 2025, keterangan: "Tahun" },
-  { label: "ButuhTanah", contoh: "Tidak memerlukan lahan" },
-  { label: "Sumber Usulan Proyek", contoh: "Pemerintah Daerah" },
-  { label: "Keterangan" },
-  { label: "KodePaket", keterangan: "Kosong = dikenali lewat nama paket" },
-  { label: "KdKegiatan", ...W, contoh: 7693 },
-  { label: "KdKRO", ...W, contoh: "CBR" },
-  { label: "namaRO. Nomenklatur", keterangan: "Tidak dibaca" },
-  { label: "kdRO", ...W, contoh: "001" },
-  { label: "namaRO" },
-  { label: "KdKomponen", contoh: 103 },
-  { label: "NmKomponen", contoh: "Konstruksi Pembangunan" },
-  { label: "NamaPaket", ...W, contoh: "Pembangunan Bendungan A Paket I" },
-  { label: "Jenis Paket (F/NF)", ...W, contoh: "F" },
-  { label: "MasaLaksana", ...W, contoh: "Single Year", keterangan: "Single Year / Multi Year" },
-  { label: "VolOutput", contoh: 1 },
-  { label: "OutputSatuan", contoh: "Unit" },
-  { label: "VolOutcome", contoh: 1 },
-  { label: "OutcomeSatuan", contoh: "Unit" },
-  { label: "KotaKabupaten" },
-  { label: "DokLing" },
-  { label: "Catatan Pembina" },
-  { label: "Catatan SSPSDA" },
-  { label: "PN" },
-  { label: "PP" },
-  { label: "KP" },
-  { label: "PKPN" },
-  { label: "SP" },
-  { label: "ISP" },
-  { label: "Satuan ISP" },
-  { label: "SK" },
-  { label: "ISK" },
-  { label: "Satuan ISK" },
-  { label: "IRO" },
-  { label: "Satuan IRO" },
-  { label: "Tematik RENJA" },
-  { label: "FKB", keterangan: "Isi apa saja = ya, untuk tahun di baris ini" },
-  { label: "FKW", keterangan: "Isi apa saja = ya, untuk tahun di baris ini" },
-  { label: "MPA", keterangan: "Isi apa saja = ya, untuk tahun di baris ini" },
-  { label: "KodeWS", contoh: "01.09.A2" },
-  { label: "NamaWilayahSungai", contoh: "Alas-Singkil" },
-  { label: "kab/kota" },
-  { label: "kecamatan" },
-  { label: "Long", contoh: 95.3363 },
-  { label: "Lat", contoh: 5.5408 },
-  { label: "SumberDana_RM", contoh: 2500000000 },
-  { label: "SumberDana_RMP" },
-  { label: "SumberDana_PLN" },
-  { label: "SumberDana_SBSN" },
-  { label: "SumberDana_KPBU" },
-  { label: "SumberDanaAll", keterangan: "Total; kosong = dijumlah otomatis" },
-  { label: "Tahun", ...W, contoh: 2026, keterangan: "Tahun alokasi" },
-  { label: "KategoriPaket", contoh: "7691.K.1", keterangan: "Kode atau nama di Master Data › Kategori Paket" },
-];

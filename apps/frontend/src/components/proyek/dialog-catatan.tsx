@@ -47,7 +47,7 @@ export function DialogCatatan({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && !kirim && onClose()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{judul}</DialogTitle>
           {keterangan && <DialogDescription>{keterangan}</DialogDescription>}

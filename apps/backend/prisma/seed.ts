@@ -48,6 +48,12 @@ async function main() {
         kegiatanId: keg.id,
         baseRole: 'VERIFICATOR',
       });
+      roles.push({
+        code: `PEMBINA_${kd}`,
+        name: `Pembina ${kd}`,
+        kegiatanId: keg.id,
+        baseRole: 'PEMBINA',
+      });
     }
   }
 

@@ -117,6 +117,10 @@ export interface KategoriPaket {
   raro: number | null;
   rairo: number | null;
   rroiro: number | null;
+  /** "miliar/Km" (skala anggaran per satuan) atau "Ha/Km". */
+  raroSatuan?: string | null;
+  rairoSatuan?: string | null;
+  rroiroSatuan?: string | null;
 }
 /** Total paket 1 kategori. */
 export interface RingkasKategori {
@@ -154,18 +158,40 @@ export function ringkasPerKategori(paket: PaketRingkas[]): RingkasKategori[] {
     if (p.kategori) grup.set(p.kategori.id, [...(grup.get(p.kategori.id) ?? []), p]);
   return [...grup.values()].map((g) => ({ kategori: g[0].kategori!, ringkas: ringkasPaket(g) }));
 }
-/** Standar kategori utk rumus ini; rumus di luar 3 rasio baku memakai standar field. */
+/** Rumus yang standarnya (nilai & satuan) diisi di Kategori Paket. */
+const STANDAR_KATEGORI: Record<string, 'raro' | 'rairo' | 'rroiro'> = { AB: 'raro', AC: 'rairo', CB: 'rroiro' };
+
+/** "miliar/L/detik" -> ['miliar', 'L/detik']; tanpa anggaran "m³/detik/Km" -> ['m³/detik', 'Km']. */
+export function pecahSatuan(teks: string | null | undefined, anggaran: boolean): [string, string] | null {
+  const t = teks?.trim() ?? '';
+  const i = anggaran ? t.indexOf('/') : t.lastIndexOf('/');
+  const [atas, bawah] = [t.slice(0, i).trim(), t.slice(i + 1).trim()];
+  return i > 0 && atas && bawah ? [atas, bawah] : null;
+}
+
+/**
+ * Standar 1 kategori utk rumus ini; rumus di luar 3 rasio baku memakai standar
+ * field. Skala anggarannya ikut satuan standar. `beda` = satuan paket tidak
+ * sama dengan satuan standar, jadi tidak bisa dibandingkan.
+ */
 export function standarRasio(
   cfg: RasioConfig | null | undefined,
-  kategori: KategoriPaket,
+  { kategori, ringkas }: RingkasKategori,
   standarField?: number | null,
-): number | null {
-  switch (`${cfg?.pembilang}${cfg?.penyebut}`) {
-    case 'AB': return kategori.raro;
-    case 'AC': return kategori.rairo;
-    case 'CB': return kategori.rroiro;
-    default: return standarField ?? null;
-  }
+): { nilai: number | null; cfg: RasioConfig | null | undefined; beda: boolean } {
+  const kunci = STANDAR_KATEGORI[`${cfg?.pembilang}${cfg?.penyebut}`];
+  if (!kunci) return { nilai: standarField ?? null, cfg, beda: false };
+  const anggaran = cfg?.pembilang === 'A';
+  const satuan = pecahSatuan(kategori[`${kunci}Satuan`], anggaran);
+  const lain = (h: string | undefined, s: string | undefined) => {
+    const paket = h === 'B' ? ringkas.satuanB[0] : h === 'C' ? ringkas.satuanC[0] : undefined;
+    return !!paket && !!s && paket.trim().toLowerCase() !== s.toLowerCase();
+  };
+  return {
+    nilai: kategori[kunci],
+    cfg: anggaran && satuan && satuan[0] in SKALA_RP ? { ...cfg, satuan: satuan[0] } : cfg,
+    beda: lain(cfg?.pembilang, satuan?.[0]) || lain(cfg?.penyebut, satuan?.[1]),
+  };
 }
 /**
  * Bagian (0..1) kategori UTAMA yang lolos rasio ini = rata-rata antar
@@ -178,21 +204,20 @@ export function porsiRasio(
 ): number {
   const utama = semua.filter((k) => k.kategori.jenis === 'UTAMA');
   if (!utama.length) return 0;
-  const lolos = utama.filter(({ kategori, ringkas }) => {
-    const s = standarRasio(cfg, kategori, standarField);
-    const v = hitungRasio(cfg, ringkas);
-    return s != null && v != null && bandingkan(v, cfg?.operator ?? '<', s);
+  const lolos = utama.filter((k) => {
+    const s = standarRasio(cfg, k, standarField);
+    const v = hitungRasio(s.cfg, k.ringkas);
+    return s.nilai != null && !s.beda && v != null && bandingkan(v, cfg?.operator ?? '<', s.nilai);
   });
   return lolos.length / utama.length;
 }
-/** Paket dari DB -> 1 ringkasan per tahun (alokasi RENCANA + komponennya,
- * ro.satuan, indikatorRo.satuan). */
+/** Paket dari DB -> 1 ringkasan per tahun (alokasi RENCANA + komponen & satuannya). */
 export function paketRingkasDb(p: {
   kategori?: KategoriPaket | null;
-  ro?: { satuan?: { name: string } | null } | null;
-  indikatorRo?: { satuan?: string | null }[];
   alokasi?: {
     status: string;
+    ro?: { satuan?: { name: string } | null } | null;
+    satuanIro?: string | null;
     total?: unknown;
     outputTarget?: unknown;
     outcomeTarget?: unknown;
@@ -206,8 +231,8 @@ export function paketRingkasDb(p: {
       total: Number(a.total ?? 0),
       utama: (a.komponen?.jenis ?? 'UTAMA') === 'UTAMA',
       volumeRo: Number(a.outputTarget ?? 0),
-      satuanRo: p.ro?.satuan?.name,
-      iro: [{ volume: Number(a.outcomeTarget ?? 0), satuan: p.indikatorRo?.[0]?.satuan }],
+      satuanRo: a.ro?.satuan?.name,
+      iro: [{ volume: Number(a.outcomeTarget ?? 0), satuan: a.satuanIro }],
     }));
 }
 /**
@@ -430,14 +455,15 @@ if (require.main === module) {
   strictEqual(rk.satuanB.length, 1);
   const rinci = paketRingkasDb({
     alokasi: [
-      { status: 'RENCANA', total: '5', outputTarget: '2', komponen: { jenis: 'PENDUKUNG' } },
-      { status: 'RENCANA', total: '7', outputTarget: '3' },
+      { status: 'RENCANA', total: '5', outputTarget: '2', komponen: { jenis: 'PENDUKUNG' }, ro: { satuan: { name: 'Unit' } } },
+      { status: 'RENCANA', total: '7', outputTarget: '3', ro: { satuan: { name: 'Km' } }, outcomeTarget: '4', satuanIro: 'Ha' },
       { status: 'REALISASI', total: '9' },
     ],
   });
   strictEqual(rinci.length, 2);
   strictEqual(ringkasPaket(rinci).A, 12);
   strictEqual(ringkasPaket(rinci).B, 3); // baris pendukung tidak dihitung
+  strictEqual([...ringkasPaket(rinci).satuanB, ...ringkasPaket(rinci).satuanC].join(), 'Km,Ha'); // satuan per tahun
   strictEqual(hitungRasio({ pembilang: 'A', penyebut: 'B', satuan: 'juta' }, rk), 18);
   strictEqual(
     hitungRasio({ pembilang: 'A', penyebut: 'B' }, { ...rk, satuanB: ['meter', 'unit'] }),
@@ -459,6 +485,14 @@ if (require.main === module) {
   strictEqual(porsi(baris(K1, 150, 10), baris(K2, 150, 10)), 0.5); // rata-rata 2 kategori
   strictEqual(porsi(baris(kat('K9', 'UTAMA', null), 1, 10)), 0); // standar kosong
   strictEqual(porsi(dok), 0);
+  // Standar bersatuan: 15 M/Km = 15.000 juta/Km; satuan paket lain tidak dibandingkan.
+  const S = (raro: number, raroSatuan: string) => ({ ...kat('K1', 'UTAMA', raro), raroSatuan });
+  strictEqual(porsi(baris(S(16000, 'juta/km'), 150, 10)), 1);
+  strictEqual(porsi(baris(S(14000, 'juta/Km'), 150, 10)), 0);
+  strictEqual(porsi(baris(S(20, 'miliar/Unit'), 150, 10)), 0);
+  strictEqual(pecahSatuan('miliar/L/detik', true)!.join('|'), 'miliar|L/detik');
+  strictEqual(pecahSatuan('m³/detik/Km', false)!.join('|'), 'm³/detik|Km');
+  for (const t of [null, '', 'Km', '/Km', 'Ha/']) strictEqual(pecahSatuan(t, true), null);
   strictEqual(porsi(baris(null, 1, 10)), 0);
   strictEqual(porsiRasio({ pembilang: 'B', penyebut: 'A' }, 5, ringkasPerKategori([baris(K1, 1, 10)])), 1);
   const val: ScoringTabDef = {

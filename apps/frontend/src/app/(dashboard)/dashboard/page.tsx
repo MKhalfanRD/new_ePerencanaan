@@ -273,7 +273,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Saldo semua kegiatan + realisasi terhadap rencana */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <div className="flex flex-wrap items-center gap-6 rounded-2xl border bg-card p-6">
           <Cincin
             pct={persen(terpakai, totalSaldo)}
@@ -282,7 +282,7 @@ export default function DashboardPage() {
             besar={totalSaldo ? `${persen(terpakai, totalSaldo)}%` : "—"}
             kecil="saldo terpakai"
           />
-          <div className="min-w-0 flex-1 space-y-3">
+          <div className="min-w-0 flex-1 basis-64 space-y-3">
             <div>
               <p className="text-[13px] text-muted-foreground">Saldo anggaran semua kegiatan · {tahunSaldo}</p>
               <p className="text-3xl font-bold tabular-nums" title={formatRupiah(totalSaldo)}>
@@ -307,9 +307,9 @@ export default function DashboardPage() {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-5 rounded-2xl border bg-card p-6">
+        <div className="flex flex-wrap items-center gap-5 rounded-2xl border bg-card p-6">
           <Cincin pct={persen(realisasi, rencana)} ukuran={128} tebal={13} besar={`${persen(realisasi, rencana)}%`} kecil="dari rencana" />
-          <div className="space-y-1 text-[13.5px]">
+          <div className="min-w-0 flex-1 basis-40 space-y-1 text-[13.5px]">
             <p className="text-muted-foreground">Realisasi terhadap rencana{tahun !== "semua" && ` · ${tahun}`}</p>
             <p>
               Rencana <b className="tabular-nums">{M(rencana)}</b>
@@ -355,9 +355,9 @@ export default function DashboardPage() {
             )}
           </p>
         ) : (
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
             <div className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {!saldo &&
                   [0, 1, 2].map((i) => <div key={i} className="h-32 animate-pulse rounded-xl bg-muted" />)}
                 {kegTampil.map((k) => {
@@ -476,7 +476,7 @@ export default function DashboardPage() {
       </section>
 
       {/* Rekap: sumber dana, status, per tahun */}
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="space-y-4 rounded-2xl border bg-card p-5">
           <h2 className="text-base font-semibold">Rencana per sumber dana</h2>
           <div className="flex flex-wrap items-center gap-5">
@@ -485,7 +485,7 @@ export default function DashboardPage() {
               tengah={M(rencana)}
               bawah="total rencana"
             />
-            <ul className="min-w-0 flex-1 space-y-1.5 text-[13px]">
+            <ul className="min-w-0 flex-1 basis-40 space-y-1.5 text-[13px]">
               {SD.map(([k, l, w]) => (
                 <li key={k} className="grid grid-cols-[0.6rem_3rem_1fr_2.5rem] items-center gap-2">
                   <i aria-hidden className="h-2.5 w-2.5 rounded-[3px]" style={{ background: w }} />
@@ -508,7 +508,7 @@ export default function DashboardPage() {
               tengah={String(r?.jumlahProyek ?? 0)}
               bawah="proyek"
             />
-            <ul className="min-w-0 flex-1 space-y-1.5 text-[13px]">
+            <ul className="min-w-0 flex-1 basis-40 space-y-1.5 text-[13px]">
               {(Object.keys(statusConfig) as Proyek["status"][]).map((s) => (
                 <li key={s} className="flex items-center gap-2">
                   <i aria-hidden className="h-2.5 w-2.5 rounded-[3px]" style={{ background: WARNA_STATUS[s] }} />
@@ -558,7 +558,7 @@ export default function DashboardPage() {
       </div>
 
       {/* Proyek terbaru + lokasi */}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="rounded-2xl border bg-card p-5">
           <div className="mb-2 flex items-baseline justify-between">
             <h2 className="text-base font-semibold">Proyek terbaru</h2>
@@ -592,14 +592,14 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-baseline justify-between gap-x-3">
             <h2 className="text-base font-semibold">Sekilas lokasi</h2>
             <span className="text-xs text-muted-foreground">
-              {r?.lokasi.length ?? 0} dari {r?.jumlahProyek ?? 0} proyek berlokasi
+              {new Set(r?.lokasi.map((x) => x.proyek?.id)).size} dari {r?.jumlahProyek ?? 0} proyek punya lokasi
             </span>
           </div>
           <div className="relative min-h-56 flex-1">
             {r && <PetaMini lokasi={r.lokasi} />}
             {r && r.lokasi.length === 0 && (
               <p className="absolute inset-x-4 top-1/2 z-[500] -translate-y-1/2 rounded-lg bg-card/90 px-3 py-2 text-center text-xs text-muted-foreground shadow-sm">
-                Belum ada proyek yang punya titik lokasi. Isi di tab Visual dan Pelaporan.
+                Belum ada paket yang digambar di peta. Lokasinya diisi di tiap paket proyek.
               </p>
             )}
           </div>

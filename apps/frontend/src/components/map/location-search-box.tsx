@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Search, Loader2, MapPin } from "lucide-react";
+import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
 import { wilayahApi, LocationSearchResult } from "@/lib/wilayah-api";
 
@@ -11,18 +12,21 @@ interface Props {
 
 export function LocationSearchBox({ onSelect }: Props) {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<LocationSearchResult[]>([]);
+  /** null = belum dicari. */
+  const [results, setResults] = useState<LocationSearchResult[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  /** Nama yang baru dipilih masuk ke kotaknya, tapi tidak dicari lagi. */
+  const dipilih = useRef("");
 
   // Debounce 500ms — Nominatim kebijakannya maks 1 req/detik, jangan
   // diturunkan jedanya (sama seperti aturan di scan-wilayah-gaps.js).
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (query.trim().length < 3) {
-      setResults([]);
+    if (query.trim().length < 3 || query === dipilih.current) {
+      setResults(null);
       return;
     }
     debounceRef.current = setTimeout(async () => {
@@ -32,7 +36,8 @@ export function LocationSearchBox({ onSelect }: Props) {
         setResults(data);
         setOpen(true);
       } catch {
-        setResults([]);
+        setResults(null);
+        toast.error("Pencarian tempat gagal, coba lagi");
       } finally {
         setLoading(false);
       }
@@ -65,9 +70,10 @@ export function LocationSearchBox({ onSelect }: Props) {
         <Input
           className="h-9 pl-9 text-xs"
           placeholder="Cari nama tempat, jalan, atau kota..."
+          aria-label="Cari tempat di peta"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onFocus={() => results.length > 0 && setOpen(true)}
+          onFocus={() => setOpen(true)}
         />
         {loading && (
           <Loader2
@@ -76,8 +82,9 @@ export function LocationSearchBox({ onSelect }: Props) {
           />
         )}
       </div>
-      {open && results.length > 0 && (
+      {open && results && (
         <div className="absolute z-[2000] mt-1 w-full rounded-md border bg-popover shadow-md max-h-64 overflow-y-auto">
+          {!results.length && <p className="px-3 py-2 text-xs text-muted-foreground">Tempat tidak ditemukan</p>}
           {results.map((r, i) => (
             <button
               key={i}
@@ -85,6 +92,7 @@ export function LocationSearchBox({ onSelect }: Props) {
               className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs hover:bg-muted transition-colors"
               onClick={() => {
                 onSelect(r.lat, r.lng, r.displayName);
+                dipilih.current = r.displayName;
                 setQuery(r.displayName);
                 setOpen(false);
               }}

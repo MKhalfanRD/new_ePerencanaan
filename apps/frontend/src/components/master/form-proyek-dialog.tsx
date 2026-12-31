@@ -286,7 +286,8 @@ export function DialogSalin({
           <DialogDescription>
             {kosong
               ? "Semua tab, bagian, isian, dan pilihannya disalin ke kegiatan ini, lalu bisa disesuaikan."
-              : "Form kegiatan ini diganti seluruhnya dengan form kegiatan yang dipilih. Form yang sekarang tidak bisa dikembalikan."}
+              : "Form kegiatan ini diganti seluruhnya dengan form kegiatan yang dipilih. Form yang sekarang tidak bisa dikembalikan."}{" "}
+            Kategori paketnya dipilih lagi sesudah disalin, karena daftarnya berbeda di tiap kegiatan.
           </DialogDescription>
         </DialogHeader>
         <Select value={asal} onValueChange={setAsal}>

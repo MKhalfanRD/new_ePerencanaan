@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronDown, Lock, Loader2, Plus, X } from "lucide-react";
+import { ChevronDown, Loader2, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { AngkaInput } from "@/components/proyek/paket-dialog";
+import { AngkaInput } from "@/components/ui/angka-input";
 import { SUMBER_DANA, type SumberDana } from "@/components/proyek/paket-template";
 import api from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -47,7 +47,7 @@ export function TetapkanSaldoSheet({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const data = useSaldoKegiatan(kegiatan?.id, dari, sampai, undefined, !!kegiatan);
+  const data = useSaldoKegiatan(kegiatan?.id, dari, sampai, !!kegiatan);
   const [isian, setIsian] = useState<Record<number, Isian>>({});
   const [buka, setBuka] = useState<Set<number>>(new Set());
   const [alasan, setAlasan] = useState("");
@@ -88,8 +88,7 @@ export function TetapkanSaldoSheet({
     if (
       turun.length &&
       !window.confirm(
-        `Saldo ${turun.map((s) => s.tahun).join(", ")} lebih kecil dari yang sudah terpakai. ` +
-          "Paket yang sudah ada tetap tersimpan, tapi alokasinya tidak bisa ditambah. Tetap simpan?",
+        `Saldo ${turun.map((s) => s.tahun).join(", ")} lebih kecil dari yang sudah terpakai. Tetap simpan?`,
       )
     )
       return;
@@ -129,7 +128,7 @@ export function TetapkanSaldoSheet({
             <p className="text-sm text-muted-foreground">Memuat saldo…</p>
           ) : (
             <>
-              <div className="grid grid-cols-[3.5rem_minmax(0,1fr)_5.5rem_5.5rem] gap-3 text-xs font-semibold text-muted-foreground">
+              <div className="hidden grid-cols-[3.5rem_minmax(0,1fr)_5.5rem_5.5rem] gap-3 text-xs font-semibold text-muted-foreground sm:grid">
                 <span>Tahun</span>
                 <span>Saldo total (Rp) · wajib</span>
                 <span className="text-right">Terpakai</span>
@@ -143,7 +142,7 @@ export function TetapkanSaldoSheet({
                 const o = buka.has(s.tahun);
                 return (
                   <div key={s.tahun} className="space-y-1.5">
-                    <div className="grid grid-cols-[3.5rem_minmax(0,1fr)_5.5rem_5.5rem] items-center gap-3 text-sm">
+                    <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 text-sm sm:grid-cols-[3.5rem_minmax(0,1fr)_5.5rem_5.5rem]">
                       <b>{s.tahun}</b>
                       <AngkaInput
                         aria-label={`Saldo ${s.tahun}`}
@@ -152,25 +151,24 @@ export function TetapkanSaldoSheet({
                         value={i.total}
                         onChange={(v) => ubah(s.tahun, { total: v })}
                       />
-                      <span className="text-right text-xs tabular-nums text-muted-foreground">
-                        {formatRupiahShort(s.terpakai.total)}
-                      </span>
-                      <span
-                        className={cn(
-                          "text-right text-xs font-semibold tabular-nums",
-                          sisa != null && sisa < 0 && "text-destructive",
-                        )}
-                      >
-                        {sisa == null ? "—" : sisa < 0 ? `− ${formatRupiahShort(-sisa)}` : formatRupiahShort(sisa)}
-                      </span>
+                      {/* Layar sempit: terpakai dan sisa di bawah kotaknya. */}
+                      <div className="col-start-2 flex justify-between gap-3 text-right text-xs tabular-nums sm:contents">
+                        <span className="text-muted-foreground">
+                          <span className="sm:hidden">Terpakai </span>
+                          {formatRupiahShort(s.terpakai.total)}
+                        </span>
+                        <span className={cn("font-semibold", sisa != null && sisa < 0 && "text-destructive")}>
+                          <span className="font-normal text-muted-foreground sm:hidden">Sisa </span>
+                          {sisa == null ? "—" : sisa < 0 ? `− ${formatRupiahShort(-sisa)}` : formatRupiahShort(sisa)}
+                        </span>
+                      </div>
                     </div>
                     {i.total == null ? (
-                      <p className="flex items-center gap-1.5 pl-[4.25rem] text-xs text-destructive">
-                        <Lock size={12} aria-hidden />
-                        Alokasi paket {s.tahun} di semua proyek kegiatan ini terkunci sampai saldo diisi
+                      <p className="text-xs text-muted-foreground max-sm:hidden sm:pl-[4.25rem]">
+                        Sisa {s.tahun} dihitung setelah saldonya diisi
                       </p>
                     ) : (
-                      <div className="pl-[4.25rem]">
+                      <div className="sm:pl-[4.25rem]">
                         <button
                           type="button"
                           aria-expanded={o}
@@ -188,7 +186,7 @@ export function TetapkanSaldoSheet({
                           {o ? "Sembunyikan pecahan" : dipecah.length ? `Pecahan sumber dana (${dipecah.length})` : "Pecah ke sumber dana"}
                         </button>
                         {!o && !dipecah.length && (
-                          <span className="ml-2 text-xs text-muted-foreground">tidak dipecah · dicek terhadap total</span>
+                          <span className="ml-2 text-xs text-muted-foreground">tidak dipecah</span>
                         )}
                         {o && (
                           <div className="mt-2 space-y-2 rounded-lg border border-dashed bg-tier-2 p-3">
@@ -196,7 +194,7 @@ export function TetapkanSaldoSheet({
                               Pecahan sumber dana <span className="font-normal text-muted-foreground">(opsional)</span>
                             </p>
                             {dipecah.map((k) => (
-                              <div key={k} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5rem_1.5rem] items-center gap-2 text-xs">
+                              <div key={k} className="grid grid-cols-[3.25rem_minmax(0,1fr)_1.5rem] items-center gap-2 text-xs sm:grid-cols-[4.5rem_minmax(0,1fr)_5rem_1.5rem]">
                                 <span className="flex items-center gap-1.5 font-semibold text-muted-foreground">
                                   <i aria-hidden className={cn("h-2 w-2 rounded-[2px]", WARNA_SD[k])} />
                                   {LABEL_SD[k]}
@@ -208,7 +206,7 @@ export function TetapkanSaldoSheet({
                                   value={i.pecah[k]}
                                   onChange={(v) => ubahPecah(s.tahun, k, v)}
                                 />
-                                <span className="text-right tabular-nums text-muted-foreground">
+                                <span className="text-right tabular-nums text-muted-foreground max-sm:order-last max-sm:col-start-2">
                                   pakai {formatRupiahShort(s.terpakai[k])}
                                 </span>
                                 <button
@@ -248,9 +246,6 @@ export function TetapkanSaldoSheet({
                               {jumlahPecah(i) > i.total
                                 ? " — melebihi total"
                                 : ` · belum dipecah ${formatRupiahShort(i.total - jumlahPecah(i))}`}
-                            </p>
-                            <p className="text-[11px] text-muted-foreground">
-                              Sumber dana yang tidak dipecah cukup dicek terhadap sisa total.
                             </p>
                           </div>
                         )}

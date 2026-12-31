@@ -16,6 +16,9 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => res,
   (err) => {
+    // Batas unggah nginx menolak sebelum sampai ke backend, jadi belum ada pesannya.
+    if (err.response?.status === 413)
+      err.response.data = { message: "File terlalu besar untuk diunggah ke server" };
     const isLoginRequest = err.config?.url?.includes("/auth/login");
     if (
       err.response?.status === 401 &&

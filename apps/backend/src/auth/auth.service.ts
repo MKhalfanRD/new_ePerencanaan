@@ -31,6 +31,8 @@ export class AuthService {
     if (!isPasswordValid) {
       throw new UnauthorizedException('Username atau password salah');
     }
+    if (user.status === 'INACTIVE')
+      throw new UnauthorizedException('Akun ini dinonaktifkan. Hubungi admin.');
 
     const payload = {
       sub: user.id,

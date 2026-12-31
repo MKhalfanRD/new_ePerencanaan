@@ -16,7 +16,7 @@ import { PaketInputDto } from '../../paket/dto/create-paket.dto';
 
 /** Paket di form Buat Proyek — isian sama dengan POST /paket. */
 export class PaketDto extends PaketInputDto {
-  @ApiPropertyOptional({ description: 'Kosongkan untuk paket baru' })
+  @ApiPropertyOptional({ description: 'Penanda sementara dari form, supaya paket lain bisa menunjuknya di tagging' })
   @IsOptional()
   @IsString()
   id?: string;
@@ -84,55 +84,6 @@ export class CreateProyekDto {
   @IsString()
   wilayahSungaiId?: string;
 
-  // PN.PP.KP — pindah dari Paket ke Proyek (1 proyek = 1 KP).
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  kegiatanPrioritasId?: string;
-
-  // StudiLayak/DED/LARAP — angka tahun polos, sesuai DB.xlsx (lihat
-  // docs-planning/audit-restrukturisasi-db-xlsx.md §3.3). status* = kesiapan
-  // dokumen (Rencana/Sudah Ada/Tidak Perlu), dipasangkan dengan tahunnya.
-  @ApiPropertyOptional({ example: 2020 })
-  @IsOptional()
-  @IsInt()
-  tahunStudiLayak?: number;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusStudiLayak?: string;
-
-  @ApiPropertyOptional({ example: 2022 })
-  @IsOptional()
-  @IsInt()
-  tahunDed?: number;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusDed?: string;
-
-  @ApiPropertyOptional({ example: 2025 })
-  @IsOptional()
-  @IsInt()
-  tahunLarap?: number;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusLarap?: string;
-
-  @ApiPropertyOptional({ example: 2023 })
-  @IsOptional()
-  @IsInt()
-  tahunDokumenLingkungan?: number;
-
-  @ApiPropertyOptional({ enum: ['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'] })
-  @IsOptional()
-  @IsEnum(['RENCANA', 'SUDAH_ADA', 'TIDAK_PERLU'])
-  statusDokumenLingkungan?: string;
-
   @ApiPropertyOptional({
     description: 'Nama dari master data Sumber Usulan Proyek',
   })
@@ -152,49 +103,7 @@ export class CreateProyekDto {
   @IsString()
   justifikasiProyek?: string;
 
-  // === TAGGING === (RENSTRA/RENJA/tagging dinamis) — 1 proyek = 1 set
-  // tagging. Skor evaluasi TIDAK diterima dari client sama sekali —
-  // dideteksi otomatis dari field-field ini + Kriteria Teknis di service
-  // (lihat evaluasi-deteksi.ts), bukan checklist manual seperti sebelumnya.
-  @ApiPropertyOptional() @IsOptional() @IsString() pkpnId?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  indikatorSasaranProgramId?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  indikatorSasaranKegiatanId?: string;
-  @ApiPropertyOptional() @IsOptional() @IsString() tematikRenjaId?: string;
-
-  // Penanda per tahun: daftar tahun yang dicentang (flowchart-penanda-tahun.pdf).
-  @ApiPropertyOptional({ type: [Number] }) @IsOptional() @IsArray() @IsInt({ each: true }) fkb?: number[];
-  @ApiPropertyOptional({ type: [Number] }) @IsOptional() @IsArray() @IsInt({ each: true }) fkw?: number[];
-  @ApiPropertyOptional({ type: [Number] }) @IsOptional() @IsArray() @IsInt({ each: true }) mpa?: number[];
-
-  @ApiPropertyOptional({
-    type: [String],
-    description: 'Tagging Dinamis — tag bebas',
-  })
-  @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
-  taggingDinamis?: string[];
-
-  // === DOKUMEN & CATATAN ===
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  catatanPembina?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  catatanSspsda?: string;
-
-  // Pemaketan: saldo (kosong = tanpa batas) & izin satker ubah paket.
-  @ApiPropertyOptional() @IsOptional() @IsNumber() saldoVolumeRo?: number | null;
-  @ApiPropertyOptional() @IsOptional() @IsNumber() saldoVolumeIro?: number | null;
+  // Pemaketan: izin satker ubah paket.
   @ApiPropertyOptional() @IsOptional() @IsBoolean() satkerBolehUbahPaket?: boolean;
 
   // Relasi
@@ -205,8 +114,8 @@ export class CreateProyekDto {
   @Type(() => PaketDto)
   paket?: PaketDto[];
 
-  // Isian tab Valuasi/Kinerja & "Kategori Proyek" — item yang tidak
-  // dibackup kolom Proyek tetap, lihat FormValueDto.
+  // Isian Form Proyek yang tidak punya kolom sendiri di tabel proyek
+  // (Tematik, Riwayat Pekerjaan, Aset dan Kinerja, dst.), lihat FormValueDto.
   @ApiPropertyOptional({ type: [FormValueDto] })
   @IsOptional()
   @IsArray()

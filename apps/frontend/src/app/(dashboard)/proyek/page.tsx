@@ -21,11 +21,11 @@ import {
   Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { exportProyekToExcel } from "@/lib/export-proyek-excel";
+import { exportProyekToExcel, type TabelProyek } from "@/lib/export-proyek-excel";
 import { nilaiRealisasi, statusConfig } from "@/components/shared/status-config";
 import type { Dana, SaldoNilai } from "@/components/anggaran/saldo-kegiatan";
 import { cn } from "@/lib/utils";
-import { bisaDiajukan, terkunci } from "@/lib/alur-status";
+import { bisaDiajukan, bolehUbahPaket, bolehUbahProyek, terkunci } from "@/lib/alur-status";
 import { punyaRole } from "@/lib/role";
 
 import { Button } from "@/components/ui/button";
@@ -52,7 +52,7 @@ import {
 } from "@/components/ui/tooltip";
 import api from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
-import { Proyek, PaginatedResponse, Periode } from "@/types";
+import { Proyek, PaginatedResponse, Periode, RoRingkas } from "@/types";
 import {
   Select,
   SelectContent,
@@ -62,6 +62,13 @@ import {
 } from "@/components/ui/select";
 import { ProyekFormDialog } from "@/components/proyek/proyek-form-dialog";
 import { ProyekDetailSheet } from "@/components/proyek/proyek-detail-sheet";
+import { fromFormValueRows, roPaket, teksLokasi, teksRo } from "@/components/proyek/paket-template";
+
+/** SIPRO (MPA, FKW, FKB) yang dicentang di tab Tematik. */
+const siproDari = (p: Proyek) => {
+  const v = fromFormValueRows(p.formValues).temaSipro?.value;
+  return Array.isArray(v) ? (v as string[]) : [];
+};
 
 const formatRupiah = (val: string | number) =>
   new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 }).format(
@@ -83,9 +90,17 @@ const jumlahTahun = (byYear: Record<number, { rencana: number; realisasi: number
     { rencana: 0, realisasi: 0 },
   );
 
+const adaCatatan = (p: Proyek) =>
+  !!(p.catatanPembina || p.catatanSspsda || p.pemeriksaan?.some((j) => j.catatan));
+
 // Satu template kolom untuk semua tingkat baris (lihat --kolom di tabel):
-// nama | status | total | tahun… | aksi. Di layar kecil cuma nama + total.
-const BARIS = "grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-3 px-4 text-sm md:grid-cols-[var(--kolom)]";
+// nama | status | total | tahun… | aksi. Yang ditampilkan mengikuti lebar
+// tabelnya, bukan lebar layar: sempit = nama + total, sedang = + status + aksi.
+const BARIS =
+  "grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-3 px-4 text-sm @2xl:grid-cols-[minmax(0,1fr)_7.5rem_6rem_1.75rem] @[60rem]:grid-cols-[var(--kolom)]";
+/** Baris tanpa status: namanya memakai kolom itu juga. */
+const NAMA_LEBAR = "@2xl:col-span-2";
+const KOLOM_LEBAR = "hidden @[60rem]:block";
 
 function Chevron({ buka }: { buka: boolean }) {
   return (
@@ -117,7 +132,7 @@ function SelAngka({
 }) {
   const n = nilaiRealisasi(realisasi, rencana);
   return (
-    <span className={cn("text-right tabular-nums", sembunyi && "hidden md:block")} title={formatRupiah(rencana)}>
+    <span className={cn("text-right tabular-nums", sembunyi && KOLOM_LEBAR)} title={formatRupiah(rencana)}>
       <span className={cn("block", tebal ? "font-semibold" : rencana ? "" : "text-muted-foreground")}>
         {fmtM(rencana)}
       </span>
@@ -165,13 +180,11 @@ function Penanda({
 // `paket` selalu array dari backend, tapi dijaga di sini juga karena dipakai
 // berulang lintas fungsi di file ini.
 const paketOf = (p: Proyek) => p.paket ?? [];
-/** Kegiatan proyek; data lama tanpa kegiatan jatuh ke RO paket pertama. */
-const kegiatanProyek = (p: Proyek) => p.kegiatan ?? paketOf(p)[0]?.ro?.kro?.kegiatan;
 const alokasiOf = (p: Proyek) => paketOf(p).flatMap((pk) => pk.alokasi);
 
-// Penanda cepat di luar tabel: proyek ini sudah punya titik lokasi di peta
-// atau belum, tanpa perlu buka detail.
-const hasLokasi = (p: Proyek) => alokasiOf(p).some((a) => a.lokasi.length > 0);
+// Penanda cepat di luar tabel: paket proyek ini sudah digambar di peta atau
+// belum, tanpa perlu buka detail.
+const hasLokasi = (p: Proyek) => paketOf(p).some(teksLokasi);
 
 // Rekap Rencana/Realisasi per tahun dari satu daftar alokasi — dipakai baik
 // di level Proyek (semua paket) maupun di level Paket (satu paket saja).
@@ -240,8 +253,7 @@ function ProyekPageInner() {
   // hasil import tampil, apa pun periodenya).
   const [filterImport, setFilterImport] = useState(false);
   const [filterStatus, setFilterStatus] = useState("");
-  // Penanda FKB/FKW/MPA di tahun mana pun (flowchart-penanda-tahun.pdf).
-  const [filterPenanda, setFilterPenanda] = useState<"" | "fkb" | "fkw" | "mpa">("");
+  const [filterSipro, setFilterSipro] = useState("");
   const [tampilReal, setTampilReal] = useState(true);
 
   // Saldo kegiatan tahun berjalan (baris kegiatan: "pakai X dari saldo Y").
@@ -369,19 +381,9 @@ function ProyekPageInner() {
   const handleExportExcel = async () => {
     setExporting(true);
     try {
-      // Backend membatasi limit maks 100/request — tarik semua halaman.
-      const all: Proyek[] = [];
-      let page = 1;
-      let totalPages = 1;
-      do {
-        const res = await api.get<PaginatedResponse<Proyek>>("/proyek", {
-          params: { page, limit: 100 },
-        });
-        all.push(...res.data.data);
-        totalPages = res.data.meta.totalPages;
-        page++;
-      } while (page <= totalPages);
-      await exportProyekToExcel(all);
+      const { data } = await api.get<TabelProyek[]>("/import/export");
+      if (data.length) await exportProyekToExcel(data);
+      else toast.info("Belum ada proyek untuk diexport");
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Gagal mengexport ke Excel");
     } finally {
@@ -431,10 +433,7 @@ function ProyekPageInner() {
     const programMap = new Map<string, string>();
     const kegiatanMap = new Map<string, { name: string; programId: string }>();
     const kroMap = new Map<string, { name: string; kegiatanId: string }>();
-    const roMap = new Map<
-      string,
-      { code: string; name: string; kroId: string }
-    >();
+    const roMap = new Map<string, RoRingkas>();
 
     for (const p of proyekList) {
       balaiMap.set(p.balai.id, p.balai.name);
@@ -446,22 +445,12 @@ function ProyekPageInner() {
           programId: prog.id,
         });
       }
-      for (const pk of paketOf(p)) {
-        const ro = pk.ro;
-        if (!ro) continue;
-        const kro = ro.kro;
-        const keg = kro.kegiatan;
-        const prog = keg.program;
-        programMap.set(prog.id, `${prog.code} — ${prog.name}`);
-        kegiatanMap.set(keg.id, {
-          name: `${keg.code} — ${keg.name}`,
-          programId: prog.id,
+      for (const ro of paketOf(p).flatMap(roPaket)) {
+        kroMap.set(ro.kro.id, {
+          name: `${ro.kro.code} — ${ro.kro.name}`,
+          kegiatanId: ro.kro.kegiatanId,
         });
-        kroMap.set(kro.id, {
-          name: `${kro.code} — ${kro.name}`,
-          kegiatanId: keg.id,
-        });
-        roMap.set(ro.id, { code: ro.code, name: ro.name, kroId: kro.id });
+        roMap.set(ro.id, ro);
       }
     }
 
@@ -478,7 +467,7 @@ function ProyekPageInner() {
         .filter(([, v]) => !filterKegiatan || v.kegiatanId === filterKegiatan)
         .sort(byKode),
       ro: [...roMap.entries()]
-        .filter(([, v]) => !filterKro || v.kroId === filterKro)
+        .filter(([, v]) => !filterKro || v.kro.id === filterKro)
         .sort(byKode),
     };
   }, [proyekList, filterProgram, filterKegiatan, filterKro]);
@@ -490,15 +479,14 @@ function ProyekPageInner() {
     return proyekList.filter((p) => {
       if (filterStatus && p.status !== filterStatus) return false;
       if (filterBalai && String(p.balai.id) !== filterBalai) return false;
-      if (filterPenanda && !p[filterPenanda]?.length) return false;
+      if (filterSipro && !siproDari(p).includes(filterSipro)) return false;
       // Program & kegiatan milik proyek; KRO/RO dari paketnya.
-      const keg = kegiatanProyek(p);
-      if (filterProgram && keg?.program.id !== filterProgram) return false;
-      if (filterKegiatan && keg?.id !== filterKegiatan) return false;
+      if (filterProgram && p.kegiatan?.program.id !== filterProgram) return false;
+      if (filterKegiatan && p.kegiatan?.id !== filterKegiatan) return false;
       if (!filterKro && !filterRo) return true;
-      return paketOf(p).some((pk) =>
-        filterRo ? pk.ro?.id === filterRo : pk.ro?.kro.id === filterKro,
-      );
+      return paketOf(p)
+        .flatMap(roPaket)
+        .some((ro) => (filterRo ? ro.id === filterRo : ro.kro.id === filterKro));
     });
   }, [
     proyekList,
@@ -508,7 +496,7 @@ function ProyekPageInner() {
     filterKro,
     filterRo,
     filterStatus,
-    filterPenanda,
+    filterSipro,
   ]);
   // Jumlah per status dari semua proyek termuat.
   const jumlahStatus = useMemo(() => {
@@ -516,13 +504,11 @@ function ProyekPageInner() {
     for (const p of proyekList) m[p.status] = (m[p.status] ?? 0) + 1;
     return m;
   }, [proyekList]);
-  const filterLainAktif = [filterProgram, filterKro, filterRo, filterPenanda].filter(Boolean).length;
+  const filterLainAktif = [filterProgram, filterKro, filterRo, filterSipro].filter(Boolean).length;
   // "+ isi" realisasi: admin semua status, pengisi saat Disetujui (flowchart-realisasi.pdf).
   const bisaIsiRealisasi = (p: Proyek) =>
-    punyaRole(user, "ADMINISTRATOR") || (punyaRole(user, "SATKER") && p.status === "APPROVED");
-  const bisaAjukan = punyaRole(user, "SATKER", "ADMINISTRATOR")
-    ? filteredProyek.filter((p) => bisaDiajukan(p.status))
-    : [];
+    punyaRole(user, "ADMINISTRATOR") || (p.status === "APPROVED" && bolehUbahPaket(user, p));
+  const bisaAjukan = filteredProyek.filter((p) => bisaDiajukan(p.status) && bolehUbahProyek(user, p));
 
   type KegiatanGroup = {
     kegiatanId: string;
@@ -575,12 +561,12 @@ function ProyekPageInner() {
     };
 
     for (const p of filteredProyek) {
-      // Kolom tahun mengikuti rentang periode proyek, bukan cuma tahun yang
-      // kebetulan sudah punya alokasi — tahun kosong tetap ditampilkan.
+      // Kolom tahun = rentang periode proyek (tahun kosong tetap ditampilkan)
+      // ditambah tahun paket yang melewati periodenya.
       for (let y = p.periode.startYear; y <= p.periode.endYear; y++)
         years.add(y);
 
-      const keg = kegiatanProyek(p);
+      const keg = p.kegiatan;
       const kegiatanCode = keg?.code || "LAINNYA";
       const kegiatanName = keg?.name || "Kegiatan belum ditentukan";
       const programCode = keg?.program?.code || "-";
@@ -614,6 +600,7 @@ function ProyekPageInner() {
       kegGroup.proyekList.push(p);
 
       for (const a of alokasiOf(p)) {
+        if (Number(a.total)) years.add(a.tahun);
         addAlokasi(kegGroup, a);
         addAlokasi(balaiGroup, a);
       }
@@ -681,7 +668,7 @@ function ProyekPageInner() {
   // Program.Kegiatan pada alokasi pertamanya. Ditampilkan langsung di baris
   // list supaya user tidak perlu buka detail hanya untuk mengenali proyek.
   const getProyekKode = (p: Proyek) => {
-    const keg = kegiatanProyek(p);
+    const keg = p.kegiatan;
     const balaiCode = p.balai.code || p.balai.shortName || "-";
     const programCode = keg?.program?.code || "-";
     const kegiatanCode = keg?.code || "-";
@@ -713,14 +700,14 @@ function ProyekPageInner() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Proyek</h1>
           <p className="text-muted-foreground text-sm mt-1">
             {total} proyek · {jumlahPaket} paket
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             onClick={handleExportExcel}
@@ -838,19 +825,15 @@ function ProyekPageInner() {
                 value={filterRo}
                 onChange={setFilterRo}
                 semua="Semua RO"
-                opsi={filterOptions.ro.map(([id, v]) => [String(id), `${v.code} — ${v.name}`])}
+                opsi={filterOptions.ro.map(([id, v]) => [String(id), teksRo(v)])}
               />
               <FilterSelect
-                label="Penanda"
+                label="SIPRO"
                 lebar
-                value={filterPenanda}
-                onChange={(v) => setFilterPenanda(v as typeof filterPenanda)}
+                value={filterSipro}
+                onChange={setFilterSipro}
                 semua="Semua proyek"
-                opsi={[
-                  ["fkb", "FKB · kegiatan baru"],
-                  ["fkw", "FKW · kegiatan wajib"],
-                  ["mpa", "MPA"],
-                ]}
+                opsi={[...new Set(proyekList.flatMap(siproDari))].sort().map((x) => [x, x])}
               />
             </PopoverContent>
           </Popover>
@@ -875,7 +858,7 @@ function ProyekPageInner() {
               </button>
             ))}
           </div>
-          {(filterBalai || filterProgram || filterKegiatan || filterKro || filterRo || filterStatus) && (
+          {(filterBalai || filterProgram || filterKegiatan || filterKro || filterRo || filterSipro || filterStatus) && (
             <button
               type="button"
               onClick={() => {
@@ -884,6 +867,7 @@ function ProyekPageInner() {
                 setFilterKegiatan("");
                 setFilterKro("");
                 setFilterRo("");
+                setFilterSipro("");
                 setFilterStatus("");
               }}
               className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
@@ -976,7 +960,7 @@ function ProyekPageInner() {
           </p>
         </div>
       ) : (
-        <div className="overflow-clip rounded-xl border bg-card" style={{ ["--kolom" as string]: kolomTabel }}>
+        <div className="@container overflow-clip rounded-xl border bg-card" style={{ ["--kolom" as string]: kolomTabel }}>
           <div
             className={cn(
               BARIS,
@@ -984,14 +968,14 @@ function ProyekPageInner() {
             )}
           >
             <span>Balai › Kegiatan › Proyek › Paket</span>
-            <span className="hidden md:block">Status</span>
+            <span className="hidden @2xl:block">Status</span>
             <span className="text-right">Total</span>
             {groups.years.map((y) => (
-              <span key={y} className="hidden text-right md:block">
+              <span key={y} className={cn("text-right", KOLOM_LEBAR)}>
                 {y}
               </span>
             ))}
-            <span className="hidden md:block" />
+            <span className={KOLOM_LEBAR} />
           </div>
 
           {groups.balaiGroups.map((balaiGroup) => {
@@ -1006,10 +990,10 @@ function ProyekPageInner() {
                   onClick={() => toggleBalai(balaiGroup.balai.id)}
                   className={cn(BARIS, "w-full border-b bg-tier-1 py-3 text-left hover:bg-accent")}
                 >
-                  <span className="flex min-w-0 items-start gap-2">
+                  <span className={cn("flex min-w-0 items-start gap-2", NAMA_LEBAR)}>
                     <Chevron buka={balaiOpen} />
                     <span className="min-w-0">
-                      <span className="block truncate font-semibold" title={balaiGroup.balai.name}>
+                      <span className="block font-semibold @2xl:truncate" title={balaiGroup.balai.name}>
                         {balaiGroup.balai.name}
                       </span>
                       <span className="text-xs text-muted-foreground">
@@ -1017,7 +1001,6 @@ function ProyekPageInner() {
                       </span>
                     </span>
                   </span>
-                  <span className="hidden md:block" />
                   <SelAngka tampilReal={tampilReal} rencana={balaiGroup.grandTotalRencana} realisasi={balaiGroup.grandTotalRealisasi} tebal />
                   {groups.years.map((y) => (
                     <SelAngka tampilReal={tampilReal}
@@ -1027,7 +1010,7 @@ function ProyekPageInner() {
                       realisasi={balaiGroup.realisasiByYear[y] || 0}
                     />
                   ))}
-                  <span className="hidden md:block" />
+                  <span className={KOLOM_LEBAR} />
                 </button>
 
                 {balaiOpen &&
@@ -1044,10 +1027,10 @@ function ProyekPageInner() {
                           onClick={() => toggleKegiatan(kegKey)}
                           className={cn(BARIS, "w-full border-b bg-tier-2 py-2.5 text-left hover:bg-accent")}
                         >
-                          <span className="flex min-w-0 items-start gap-2 pl-5">
+                          <span className={cn("flex min-w-0 items-start gap-2 pl-5", NAMA_LEBAR)}>
                             <Chevron buka={kegOpen} />
                             <span className="min-w-0">
-                              <span className="block truncate font-medium" title={kegGroup.kegiatanName}>
+                              <span className="block font-medium @2xl:truncate" title={kegGroup.kegiatanName}>
                                 {kegGroup.kegiatanName}
                               </span>
                               <span className="text-xs text-muted-foreground">
@@ -1070,7 +1053,6 @@ function ProyekPageInner() {
                               </span>
                             </span>
                           </span>
-                          <span className="hidden md:block" />
                           <SelAngka tampilReal={tampilReal} rencana={kegGroup.grandTotalRencana} realisasi={kegGroup.grandTotalRealisasi} tebal />
                           {groups.years.map((y) => (
                             <SelAngka tampilReal={tampilReal}
@@ -1080,7 +1062,7 @@ function ProyekPageInner() {
                               realisasi={kegGroup.realisasiByYear[y] || 0}
                             />
                           ))}
-                          <span className="hidden md:block" />
+                          <span className={KOLOM_LEBAR} />
                         </button>
 
                         {kegOpen &&
@@ -1118,7 +1100,7 @@ function ProyekPageInner() {
                                           e.stopPropagation();
                                           bukaDetail(p);
                                         }}
-                                        className="block max-w-full truncate text-left font-semibold hover:text-primary-ink hover:underline"
+                                        className="block max-w-full text-left font-semibold hover:text-primary-ink hover:underline @2xl:truncate"
                                         title={`${p.projectName} (buka detail)`}
                                       >
                                         {p.projectName}
@@ -1126,17 +1108,15 @@ function ProyekPageInner() {
                                       <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                                         <span className="font-mono">{p.kodeProyek ?? getProyekKode(p)}</span>
                                         <span>· {paketOf(p).length} paket</span>
-                                        {(["fkb", "fkw", "mpa"] as const)
-                                          .filter((k) => p[k]?.length)
-                                          .map((k) => (
-                                            <span
-                                              key={k}
-                                              className="rounded bg-tier-1 px-1 font-mono text-[10.5px] uppercase"
-                                              title={`${k.toUpperCase()}: ${p[k].join(", ")}`}
-                                            >
-                                              {k}
-                                            </span>
-                                          ))}
+                                        {siproDari(p).map((k) => (
+                                          <span
+                                            key={k}
+                                            className="rounded bg-tier-1 px-1 font-mono text-[10.5px]"
+                                            title={`SIPRO: ${k}`}
+                                          >
+                                            {k}
+                                          </span>
+                                        ))}
                                         <Penanda
                                           ada={hasLokasi(p)}
                                           ikon={MapPin}
@@ -1145,16 +1125,16 @@ function ProyekPageInner() {
                                           kelasAda="text-ok"
                                         />
                                         <Penanda
-                                          ada={!!p.catatan}
+                                          ada={adaCatatan(p)}
                                           ikon={StickyNote}
-                                          teksAda="Ada catatan"
-                                          teksBelum="Belum ada catatan"
+                                          teksAda="Ada catatan pemeriksaan"
+                                          teksBelum="Belum ada catatan pemeriksaan"
                                           kelasAda="text-warn-ink"
                                         />
                                       </span>
                                     </span>
                                   </span>
-                                  <span className="hidden md:block">
+                                  <span className="hidden @2xl:block">
                                     {st && (
                                       <Badge variant="dot" dotColor={st.dotColor}>
                                         {st.label}
@@ -1170,7 +1150,7 @@ function ProyekPageInner() {
                                       realisasi={byYear[y]?.realisasi || 0}
                                     />
                                   ))}
-                                  <span className="hidden justify-end md:flex" onClick={(e) => e.stopPropagation()}>
+                                  <span className="hidden justify-end @2xl:flex" onClick={(e) => e.stopPropagation()}>
                                     {renderActions(p)}
                                   </span>
                                 </div>
@@ -1202,15 +1182,14 @@ function ProyekPageInner() {
                                             "cursor-pointer border-b py-2.5 outline-none hover:bg-accent/60 focus-visible:bg-accent",
                                           )}
                                         >
-                                          <span className="min-w-0 pl-[4.75rem]">
-                                            <span className="block truncate text-[13.5px]" title={pk.name}>
+                                          <span className={cn("min-w-0 pl-[4.75rem]", NAMA_LEBAR)}>
+                                            <span className="block text-[13.5px] @2xl:truncate" title={pk.name}>
                                               {pk.name}
                                             </span>
                                             <span className="block truncate text-xs text-muted-foreground">
-                                              <span className="font-mono">RO {pk.ro?.code}</span> · {pk.ro?.name}
+                                              {roPaket(pk).map(teksRo).join(", ") || "RO belum dipilih"}
                                             </span>
                                           </span>
-                                          <span className="hidden md:block" />
                                           <SelAngka tampilReal={tampilReal} rencana={pkTotal.rencana} realisasi={pkTotal.realisasi} />
                                           {groups.years.map((y) => (
                                             <SelAngka tampilReal={tampilReal}
@@ -1221,7 +1200,7 @@ function ProyekPageInner() {
                                               onIsi={bisaIsiRealisasi(p) ? () => bukaDetail(p) : undefined}
                                             />
                                           ))}
-                                          <span className="hidden md:block" />
+                                          <span className={KOLOM_LEBAR} />
                                         </div>
                                       );
                                     })

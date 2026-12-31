@@ -17,8 +17,8 @@ export const LABEL_STATUS: Record<StatusProyek, string> = {
   APPROVED: 'Disetujui',
 };
 
-/** Verifikator & Operator memeriksa proyek di kegiatannya. */
-export const PEMERIKSA = ['VERIFICATOR', 'OPERATOR'];
+/** Pembina, Verifikator, dan Operator memeriksa proyek di kegiatannya. */
+export const PEMERIKSA = ['PEMBINA', 'VERIFICATOR', 'OPERATOR'];
 export const pemeriksa = (user: any) => PEMERIKSA.includes(roleEfektif(user) as string);
 
 /** Tolak perubahan isi proyek/paket/alokasi rencana selama status terkunci. */

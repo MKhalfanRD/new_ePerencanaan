@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
+import { teksBaris } from '../common/daftar-isian';
 import { pilihanTambahan, storedValue } from '../common/form-value-rows';
-import { KEY_TAGGING, labelTagging } from '../paket/tagging';
+import { namaMaster } from '../common/nama-master';
+import { KEY_PAKET, KEY_TAGGING, labelTagging, pilihanPaket } from '../paket/tagging';
 import { LABEL_STATUS } from './alur-status';
 import { KonfigIndikator, teksIndikator } from './indikator';
 
@@ -25,16 +27,19 @@ export interface Perubahan {
 }
 
 const SUMBER = ['rm', 'rmp', 'pln', 'sbsn', 'kpbu'] as const;
-const STATUS_KRITERIA: Record<string, string> = { RENCANA: 'Rencana', SUDAH_ADA: 'Ada', TIDAK_PERLU: 'Tidak perlu' };
 const rp = (v: unknown) => `Rp ${Number(v ?? 0).toLocaleString('id-ID')}`;
 const angka = (v: unknown) => Number(v).toLocaleString('id-ID', { maximumFractionDigits: 4 });
 const yaTidak = (v: unknown) => (v ? 'Ya' : 'Tidak');
-const tahunList = (v: unknown) => (Array.isArray(v) && v.length ? [...v].sort().join(', ') : null);
+/** "-6.20000, 106.80000", "Garis, 14 titik", atau kosong. */
+const koordinat = (p: any) => {
+  if (Array.isArray(p.coordinates) && p.coordinates.length)
+    return `${p.tipeKoordinat === 'GARIS' ? 'Garis' : 'Area'}, ${p.coordinates.length} titik`;
+  return p.latitude == null ? null : `${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}`;
+};
+const namaRo = (r: any) => r && `${r.kro.code}.${r.code} ${r.name}`;
 
 /** Kolom bawaan proyek: [key form, label cadangan, tab cadangan, nilai]. */
 type Bawaan = [string, string, string, (p: any) => unknown];
-const kriteria = (status: string, tahun: string) => (p: any) =>
-  p[status] ? `${STATUS_KRITERIA[p[status]] ?? p[status]}${p[tahun] ? ` · ${p[tahun]}` : ''}` : null;
 const BAWAAN: Bawaan[] = [
   ['periodeId', 'Periode', 'Identitas Proyek', (p) => p.periode?.label],
   ['projectName', 'Nama proyek', 'Identitas Proyek', (p) => p.projectName],
@@ -49,53 +54,16 @@ const BAWAAN: Bawaan[] = [
     'Visual dan Pelaporan',
     (p) => [p.provinceName, p.cityName, p.districtName, p.villageName].filter(Boolean).join(' › '),
   ],
-  [
-    'latitude',
-    'Koordinat',
-    'Visual dan Pelaporan',
-    (p) =>
-      p.tipeKoordinat === 'TITIK'
-        ? p.latitude != null
-          ? `${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}`
-          : null
-        : Array.isArray(p.coordinates) && p.coordinates.length
-          ? `${p.tipeKoordinat === 'GARIS' ? 'Garis' : 'Poligon'} · ${p.coordinates.length} titik`
-          : null,
-  ],
-  ['statusDed', 'DED', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusDed', 'tahunDed')],
-  ['statusDokumenLingkungan', 'Dokumen lingkungan', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusDokumenLingkungan', 'tahunDokumenLingkungan')],
-  ['statusLarap', 'LARAP', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusLarap', 'tahunLarap')],
-  ['statusStudiLayak', 'Studi kelayakan', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', kriteria('statusStudiLayak', 'tahunStudiLayak')],
+  ['latitude', 'Koordinat', 'Visual dan Pelaporan', koordinat],
   ['kewenangan', 'Kewenangan', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', (p) => ({ PUSAT: 'Pusat', DAERAH: 'Daerah' })[p.kewenangan as string] ?? p.kewenangan],
   ['kebutuhanTanah', 'Kebutuhan tanah', 'Riwayat Pekerjaan dan Kesiapan Pekerjaan', (p) => (p.kebutuhanTanah ? 'Ada' : 'Tidak ada')],
-  [
-    'kegiatanPrioritasId',
-    'PN / PP / KP',
-    'Tematik',
-    (p) => {
-      const kp = p.kegiatanPrioritas;
-      return kp
-        ? [kp.programPrioritas?.prioritasNasional?.name, kp.programPrioritas?.name, kp.name].filter(Boolean).join(' › ')
-        : null;
-    },
-  ],
-  ['indikatorSasaranProgramId', 'Indikator sasaran program', 'Tematik', (p) => p.indikatorSasaranProgram?.name],
-  ['indikatorSasaranKegiatanId', 'Indikator sasaran kegiatan', 'Tematik', (p) => p.indikatorSasaranKegiatan?.name],
-  ['tematikRenjaId', 'Tematik RENJA', 'Tematik', (p) => p.tematikRenja?.name],
-  ['pkpnId', 'PKPN', 'Tematik', (p) => p.pkpn?.name],
-  ['fkb', 'FKB', 'Tematik', (p) => tahunList(p.fkb)],
-  ['fkw', 'FKW', 'Tematik', (p) => tahunList(p.fkw)],
-  ['mpa', 'MPA', 'Tematik', (p) => tahunList(p.mpa)],
-  ['taggingDinamis', 'Tagging dinamis', 'Tematik', (p) => (p.taggingDinamis ?? []).join(', ')],
-  ['satkerBolehUbahPaket', 'Satker boleh membuat & mengubah paket', 'Pemaketan', (p) => yaTidak(p.satkerBolehUbahPaket)],
-  ['saldoVolumeRo', 'Saldo volume RO', 'Pemaketan', (p) => (p.saldoVolumeRo == null ? null : angka(p.saldoVolumeRo))],
-  ['saldoVolumeIro', 'Saldo volume IRO', 'Pemaketan', (p) => (p.saldoVolumeIro == null ? null : angka(p.saldoVolumeIro))],
+  ['satkerBolehUbahPaket', 'Satker boleh membuat dan mengubah paket', 'Pemaketan', (p) => yaTidak(p.satkerBolehUbahPaket)],
   ['catatanPembina', 'Catatan pembina', 'Evaluasi Proyek', (p) => p.catatanPembina],
   ['catatanSspsda', 'Catatan SSPSDA', 'Evaluasi Proyek', (p) => p.catatanSspsda],
 ];
 
 const teks = (v: unknown): string => {
-  if (v == null || v === '') return '';
+  if (v == null || v === '' || v === false) return '';
   if (v instanceof Date) return v.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
   return String(v);
 };
@@ -109,22 +77,20 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
       balai: true,
       periode: true,
       wilayahSungai: true,
-      kegiatanPrioritas: { include: { programPrioritas: { include: { prioritasNasional: true } } } },
-      pkpn: true,
-      indikatorSasaranProgram: true,
-      indikatorSasaranKegiatan: true,
-      tematikRenja: true,
       dokumenPendukung: true,
       formValues: { include: { item: true, option: true } },
       paket: {
         where: { deletedAt: null },
         include: {
-          ro: { include: { kro: true, satuan: true } },
+          ro: { include: { kro: true } },
           satker: true,
           kategori: true,
-          indikatorRo: { include: { indikatorRo: true } },
+          indikatorRo: { include: { indikatorRo: true }, orderBy: { order: 'asc' } },
           formValues: { include: { item: true, option: true } },
-          alokasi: { include: { komponen: true } },
+          alokasi: {
+            include: { komponen: true, ro: { include: { kro: true, satuan: true } }, indikatorRo: true },
+            orderBy: { tahun: 'asc' },
+          },
         },
       },
     },
@@ -145,7 +111,17 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
   }
   // Pilihan yang ditambah sendiri di proyek ini.
   for (const fv of p.formValues)
-    for (const o of pilihanTambahan(fv.rincian)) tab.get(fv.item.key)?.options.set(o.value, o.label);
+    for (const o of pilihanTambahan(fv.rincian, fv.item.konfig)) tab.get(fv.item.key)?.options.set(o.value, o.label);
+  // Isian yang pilihannya dari master menyimpan id-nya.
+  const master = await namaMaster(
+    db,
+    [p, ...p.paket].flatMap((x: any) =>
+      x.formValues
+        .filter((fv: any) => fv.item.optionSource)
+        .flatMap((fv: any) => [storedValue(fv)].flat())
+        .filter((v: unknown) => typeof v === 'string'),
+    ),
+  );
   const isi = (key: string, bagian: string, kolom: string, nilai: unknown) => {
     const t = teks(nilai);
     if (t) hasil.set(key, { bagian, kolom, nilai: t });
@@ -161,17 +137,20 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
   const nilaiIsian = (fv: any) => {
     const v = storedValue(fv);
     if (fv.item.fieldType === 'INDIKATOR') return teksIndikator(fv.item.indikator as KonfigIndikator | null, v);
+    if (fv.item.fieldType === 'DAFTAR')
+      return (v as string[]).map((id) => teksBaris(fv.item.konfig, fv.rincian?.[id])).join('; ');
     const opsi = tab.get(fv.item.key)?.options;
+    const nama = (x: string) => master.get(x) ?? opsi?.get(x) ?? x;
     if (Array.isArray(v))
       return v
         .map((x) => {
           const ket = fv.rincian?.[x]?.ket;
-          return `${opsi?.get(String(x)) ?? x}${ket ? ` (${ket})` : ''}`;
+          return `${nama(String(x))}${ket ? ` (${ket})` : ''}`;
         })
         .join(', ');
     if (typeof v === 'boolean') return yaTidak(v);
     if (fv.option?.label) return fv.option.label;
-    if (typeof v === 'string' && opsi?.has(v)) return opsi.get(v);
+    if (typeof v === 'string') return nama(v);
     if (typeof v === 'number') return angka(v);
     return v;
   };
@@ -197,17 +176,20 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
     );
   }
 
-  // Kode tagging paket -> label (mis. "PKPN: Giant Sea Wall").
+  // Kode tagging paket -> label (mis. "PKPN · Giant Sea Wall").
   const kodeTagging = (fv: any): string[] =>
     KEY_TAGGING.includes(fv.item.key) ? ([storedValue(fv) ?? []].flat() as string[]) : [];
   const labelTag = await labelTagging(
     db,
     p.paket.flatMap((k: any) => k.formValues.flatMap(kodeTagging)),
-    [...tab].map(([key, t]) => ({
-      key,
-      label: t.label,
-      options: [...t.options].map(([value, label]) => ({ value, label })),
-    })),
+    [
+      ...[...tab].map(([key, t]) => ({
+        key,
+        label: t.label,
+        options: [...t.options].map(([value, label]) => ({ value, label })),
+      })),
+      { key: KEY_PAKET, label: 'Paket', options: pilihanPaket(p.paket) },
+    ],
   );
 
   // Paket, alokasi per tahun, realisasi.
@@ -217,21 +199,20 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
     isi(pk('nama'), 'Paket', `${n} › Nama paket`, k.name);
     isi(pk('satker'), 'Paket', `${n} › Satker`, k.satker?.name);
     isi(pk('kategori'), 'Paket', `${n} › Kategori paket`, k.kategori?.name);
-    isi(pk('ro'), 'Paket', `${n} › KRO / RO`, k.ro ? `${k.ro.kro?.code}.${k.ro.code} ${k.ro.name}` : null);
-    isi(pk('iro'), 'Paket', `${n} › Indikator RO`, k.indikatorRo?.[0]?.indikatorRo?.nama);
+    // Paket lama yang belum punya tahun; selebihnya RO dicatat per tahun.
+    isi(pk('ro'), 'Paket', `${n} › RO`, namaRo(k.ro));
+    isi(pk('iro'), 'Paket', `${n} › Indikator RO`, k.indikatorRo[0]?.indikatorRo.nama);
     isi(
       pk('tahun'),
       'Paket',
       `${n} › Tahun pelaksanaan`,
-      k.tahunMulai ? (k.tahunMulai === k.tahunSelesai ? k.tahunMulai : `${k.tahunMulai}–${k.tahunSelesai}`) : null,
+      k.alokasi.filter((a: any) => a.status === 'RENCANA').map((a: any) => a.tahun).join(', '),
     );
     isi(
       pk('lokasi'),
       'Paket',
       `${n} › Lokasi paket`,
-      k.lokasiSamaProyek
-        ? 'Sama dengan lokasi proyek'
-        : [k.villageName, k.districtName, k.cityName, k.provinceName].filter(Boolean).join(', ') || 'Lokasi sendiri',
+      [koordinat(k), k.villageName, k.districtName, k.cityName, k.provinceName].filter(Boolean).join(', '),
     );
     for (const fv of k.formValues)
       isi(
@@ -247,10 +228,13 @@ export async function potretProyek(db: Db, proyekId: string): Promise<Potret> {
       const bagian = real ? 'Realisasi' : 'Alokasi';
       const awal = `${n} › ${a.tahun}${real ? ' › Realisasi' : ''}`;
       const kunci = `${k.id}:${a.tahun}:${a.status}`;
+      const volume = (v: unknown, satuan?: string | null) => v != null && `${angka(v)} ${satuan ?? ''}`.trim();
       if (!real) {
-        isi(`al:${kunci}:komp`, bagian, `${awal} › Komponen`, a.komponen ? `${a.komponen.code} ${a.komponen.name}` : null);
-        isi(`al:${kunci}:ro`, bagian, `${awal} › Volume RO`, a.outputTarget == null ? null : `${angka(a.outputTarget)} ${k.ro?.satuan?.name ?? ''}`.trim());
-        isi(`al:${kunci}:iro`, bagian, `${awal} › Volume IRO`, a.outcomeTarget == null ? null : angka(a.outcomeTarget));
+        isi(`al:${kunci}:rincian`, bagian, `${awal} › RO`, namaRo(a.ro));
+        isi(`al:${kunci}:indikator`, bagian, `${awal} › Indikator RO`, a.indikatorRo?.nama);
+        isi(`al:${kunci}:komp`, bagian, `${awal} › Komponen`, a.komponen && `${a.komponen.code} ${a.komponen.name}`);
+        isi(`al:${kunci}:ro`, bagian, `${awal} › Volume RO`, volume(a.outputTarget, a.ro?.satuan?.name));
+        isi(`al:${kunci}:iro`, bagian, `${awal} › Volume indikator`, volume(a.outcomeTarget, a.satuanIro));
       }
       for (const s of SUMBER)
         if (Number(a[s]) > 0) isi(`al:${kunci}:${s}`, bagian, `${awal} › ${s.toUpperCase()}`, rp(a[s]));

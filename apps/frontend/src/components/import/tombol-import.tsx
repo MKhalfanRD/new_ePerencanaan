@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { Download, FileSpreadsheet, Loader2, Upload, X } from "lucide-react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -90,7 +91,7 @@ export function TombolImport({
                     size="sm"
                     variant="outline"
                     className="h-8 text-xs"
-                    onClick={() => unduhTemplate(t)}
+                    onClick={() => unduhTemplate(t).catch(() => toast.error("Template gagal diunduh. Coba lagi"))}
                   >
                     <Download size={12} className="mr-1.5" />
                     {t.judul ?? "Download template"}

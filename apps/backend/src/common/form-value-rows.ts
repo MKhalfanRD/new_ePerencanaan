@@ -1,14 +1,20 @@
+import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { FormValueDto } from '../proyek/dto/preview-skor.dto';
+import { IsiBaris, namaBaris, rapikanBaris } from './daftar-isian';
 
 type ItemWithOptions = {
   id: string;
   key: string;
+  label: string;
+  fieldType: string;
+  konfig?: unknown;
   options: { id: string; value: string }[];
 };
 /** Rincian centang ber-pilihan, per nilai pilihan: nama (pilihan yang
- * ditambah sendiri di proyek itu) & keterangan pengisi. */
-export type Rincian = Record<string, { nama?: string; ket?: string }>;
+ * ditambah sendiri di proyek itu) & keterangan pengisi. Isian DAFTAR: per id
+ * baris, lihat daftar-isian.ts. */
+export type Rincian = Record<string, IsiBaris>;
 export type FormValueRow = {
   itemId: string;
   optionId?: string;
@@ -28,11 +34,26 @@ export function rapikanRincian(r: unknown): Rincian | undefined {
   return isi.length ? Object.fromEntries(isi) : undefined;
 }
 
-/** Pilihan yang ditambah sendiri di proyek, sebentuk dengan opsi field. */
-export const pilihanTambahan = (r: unknown): { value: string; label: string }[] =>
+/** Pilihan yang ditambah sendiri di proyek (atau baris DAFTAR), sebentuk
+ * dengan opsi field. */
+export const pilihanTambahan = (r: unknown, konfig?: unknown): { value: string; label: string }[] =>
   Object.entries((r ?? {}) as Rincian).flatMap(([value, x]) =>
-    x?.nama ? [{ value, label: x.nama }] : [],
+    x?.nama ? [{ value, label: namaBaris(konfig, x) }] : [],
   );
+
+/** Baris DAFTAR kiriman, urut seperti di form; yang kosong dibuang. */
+function daftarRows(item: ItemWithOptions, f: FormValueDto): FormValueRow[] {
+  const ids = [...new Set((f.value as unknown[]).map(String))];
+  if (ids.length > 300 || ids.some((id) => !/^[\w-]{1,60}$/.test(id)))
+    throw new BadRequestException(`${item.label}: barisnya tidak valid atau lebih dari 300`);
+  const isi = ids.flatMap((id) => {
+    const b = rapikanBaris(item.label, item.konfig, f.rincian?.[id] ?? {});
+    return b ? [[id, b] as const] : [];
+  });
+  return isi.length
+    ? [{ itemId: item.id, valueText: JSON.stringify(isi.map(([id]) => id)), rincian: Object.fromEntries(isi) }]
+    : [];
+}
 
 /**
  * Isian form dinamis (dicocokkan by FormItem.key) -> baris *_form_value.
@@ -51,6 +72,10 @@ export function toFormValueRows(
     // baris = tidak dicentang" yang dipakai form-skor.ts & hidrasi
     // formValuesMap di frontend.
     if (!item.options.length && f.value === false && !f.note) continue;
+    if (item.fieldType === 'DAFTAR') {
+      if (Array.isArray(f.value)) rows.push(...daftarRows(item, f));
+      continue;
+    }
     // Checkbox multi-pilih (sumber master) -> array nilai, disimpan sebagai
     // JSON di valueText (1 baris per item, lihat storedValue()).
     if (Array.isArray(f.value)) {
@@ -87,8 +112,8 @@ export function storedValue(fv: {
   valueDate?: Date | null;
 }): unknown {
   // Centang multi-pilih (master ATAU pilihan ketik sendiri) = JSON array;
-  // INDIKATOR di proyek = [eksisting, pengembangan].
-  if (['CHECKBOX', 'INDIKATOR'].includes(fv.item.fieldType) && fv.valueText?.startsWith('[')) {
+  // INDIKATOR di proyek = [eksisting, pengembangan]; DAFTAR = id barisnya.
+  if (['CHECKBOX', 'INDIKATOR', 'DAFTAR'].includes(fv.item.fieldType) && fv.valueText?.startsWith('[')) {
     try {
       return JSON.parse(fv.valueText);
     } catch {
@@ -107,18 +132,13 @@ export function storedValue(fv: {
  * Pemaketan (+ indikator Aset dan Kinerja) template kegiatan RO itu (sama cara proyek menentukan template). */
 export async function paketFormValueRows(
   tx: Prisma.TransactionClient,
-  roId: string,
+  kegiatanId: string | null | undefined,
   formValues: FormValueDto[] | undefined,
 ): Promise<FormValueRow[]> {
-  if (!formValues?.length) return [];
-  const ro = await tx.rO.findUnique({
-    where: { id: roId },
-    select: { kro: { select: { kegiatanId: true } } },
-  });
-  if (!ro) return [];
+  if (!kegiatanId || !formValues?.length) return [];
   const items = await tx.formItem.findMany({
     where: {
-      section: { tab: { template: { kegiatanId: ro.kro.kegiatanId } } },
+      section: { tab: { template: { kegiatanId } } },
       OR: [
         { section: { perPaket: true, tab: { key: 'pemaketan' } } },
         // Volume indikator tab Aset dan Kinerja diisi di paket.

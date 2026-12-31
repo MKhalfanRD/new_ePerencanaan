@@ -1,6 +1,7 @@
 import { Injectable, Inject } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
+import { randomUUID } from 'crypto';
 
 @Injectable()
 export class RedisService {
@@ -24,24 +25,17 @@ export class RedisService {
     await this.cache.del(key);
   }
 
-  async delByPrefix(prefix: string): Promise<void> {
-    const metaKey = `__prefix__${prefix}`;
-    const keys = (await this.get<string[]>(metaKey)) ?? [];
-    await Promise.all(keys.map((key) => this.cache.del(key)));
-    await this.cache.del(metaKey);
+  /**
+   * Penanda versi sekelompok data, ikut di kunci cache-nya. Begitu datanya
+   * berubah (gantiVersi), semua hasil lama tidak terbaca lagi, termasuk hasil
+   * baca yang masih berjalan saat perubahannya disimpan.
+   */
+  async versi(kelompok: string): Promise<string> {
+    return (await this.get<string>(`versi:${kelompok}`)) ?? '0';
   }
 
-  async setWithPrefix(
-    prefix: string,
-    key: string,
-    value: any,
-    ttlSeconds?: number,
-  ): Promise<void> {
-    await this.set(key, value, ttlSeconds);
-    const metaKey = `__prefix__${prefix}`;
-    const existing = (await this.get<string[]>(metaKey)) ?? [];
-    if (!existing.includes(key)) {
-      await this.set(metaKey, [...existing, key], ttlSeconds);
-    }
+  async gantiVersi(kelompok: string): Promise<void> {
+    // Jauh lebih lama dari umur cache mana pun; setelah lewat, kembali ke '0'.
+    await this.set(`versi:${kelompok}`, randomUUID(), 60 * 60 * 24 * 30);
   }
 }

@@ -31,6 +31,7 @@ interface Role {
   id: string;
   code: string;
   name: string;
+  baseRole?: string | null;
   /** Kegiatan yang ditangani role ini; null = lintas kegiatan. */
   kegiatan?: { id: string; code: string; name: string } | null;
 }
@@ -162,7 +163,9 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
     }
   }, [editData, open]);
 
-  const balaiDipilih = watch("balaiId");
+  // Pembina menangani semua balai di kegiatannya (dijaga juga di server).
+  const pembina = roles.find((r) => r.code === watch("roleCode"))?.baseRole === "PEMBINA";
+  const balaiDipilih = pembina ? null : watch("balaiId");
   useEffect(() => {
     if (!balaiDipilih) {
       setSatkerList([]);
@@ -218,7 +221,7 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
         <div className="flex-1 overflow-y-auto px-7 py-6 space-y-6">
           {/* Akun */}
           <Section title="Informasi Akun">
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid gap-4 sm:grid-cols-2">
               {!isEdit && (
                 <div className="space-y-2">
                   <Label>
@@ -279,7 +282,7 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-4">
+            <div className="grid gap-4 sm:grid-cols-3">
               <div className="space-y-2">
                 <Label>NIP</Label>
                 <Input
@@ -315,7 +318,7 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
 
           {/* Role & Balai */}
           <Section title="Akses & Unit Kerja">
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>
                   Role <span className="text-destructive">*</span>
@@ -345,7 +348,8 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
               <div className="space-y-2">
                 <Label htmlFor="user-balai">Balai</Label>
                 <Select
-                  value={watch("balaiId")?.toString() || "__none__"}
+                  value={balaiDipilih?.toString() || "__none__"}
+                  disabled={pembina}
                   onValueChange={(v) => {
                     setValue("balaiId", v === "__none__" ? null : Number(v));
                     setValue("satkerId", null);
@@ -374,21 +378,28 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
                     ))}
                   </SelectContent>
                 </Select>
+                {pembina && (
+                  <p className="text-xs text-muted-foreground">
+                    Pembina menangani semua balai di kegiatannya, jadi balai dan satkernya tidak diisi.
+                  </p>
+                )}
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="user-satker">Satker</Label>
                 <Select
-                  value={watch("satkerId") || "__none__"}
-                  disabled={!watch("balaiId")}
+                  value={(balaiDipilih && watch("satkerId")) || "__none__"}
+                  disabled={!balaiDipilih}
                   onValueChange={(v) => setValue("satkerId", v === "__none__" ? null : v)}
                 >
                   <SelectTrigger id="user-satker" className="w-full h-10">
                     <SelectValue placeholder="Pilih satker" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">— Tidak ada (akun Balai) —</SelectItem>
+                    <SelectItem value="__none__">
+                      {balaiDipilih ? "— Tidak ada (akun Balai) —" : "— Tidak ada —"}
+                    </SelectItem>
                     {satkerList.map((st) => (
                       <SelectItem key={st.id} value={st.id}>
                         {st.name}
@@ -396,7 +407,7 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
                     ))}
                   </SelectContent>
                 </Select>
-                {!!watch("balaiId") && satkerList.length === 0 && (
+                {!!balaiDipilih && satkerList.length === 0 && (
                   <p className="text-xs text-muted-foreground">
                     Balai ini belum punya satker di Master Data.
                   </p>
@@ -406,7 +417,7 @@ export function UserFormDialog({ open, onClose, onSuccess, editData }: Props) {
           </Section>
         </div>
 
-        <DialogFooter className="px-7 py-5 border-t shrink-0 bg-background">
+        <DialogFooter className="mx-0 mb-0 px-7 py-5 border-t shrink-0 bg-background">
           <Button type="button" variant="outline" onClick={onClose}>
             Batal
           </Button>

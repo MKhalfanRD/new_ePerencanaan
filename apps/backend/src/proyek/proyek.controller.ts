@@ -14,7 +14,7 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { randomUUID } from 'crypto';
-import { extname, join } from 'path';
+import { basename, extname, join } from 'path';
 import { mkdirSync } from 'fs';
 import {
   ApiTags,
@@ -126,13 +126,6 @@ export class ProyekController {
     return this.proyekService.perubahanSejakDikembalikan(id, user);
   }
 
-  @ApiOperation({ summary: 'Jejak pengajuan & pemeriksaan proyek' })
-  @Roles('SATKER', 'VERIFICATOR', 'OPERATOR', 'ADMINISTRATOR')
-  @Get(':id/pemeriksaan')
-  riwayatPemeriksaan(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.proyekService.riwayatPemeriksaan(id, user);
-  }
-
   @ApiOperation({ summary: 'Ajukan / ajukan ulang proyek (Draft/Dikembalikan → Diajukan)' })
   @Roles('SATKER', 'ADMINISTRATOR')
   @Patch(':id/ajukan')
@@ -140,7 +133,7 @@ export class ProyekController {
     return this.proyekService.ajukan(id, user);
   }
 
-  @ApiOperation({ summary: 'Hasil pemeriksaan Verifikator/Operator (Sesuai / Perlu revisi)' })
+  @ApiOperation({ summary: 'Hasil pemeriksaan Pembina/Verifikator/Operator (Sesuai / Perlu revisi)' })
   @Roles('VERIFICATOR', 'OPERATOR', 'ADMINISTRATOR')
   @Patch(':id/periksa')
   periksa(@Param('id') id: string, @Body() dto: PeriksaDto, @CurrentUser() user: any) {
@@ -196,7 +189,7 @@ export class ProyekController {
             process.cwd(),
             'uploads',
             'proyek',
-            String(req.params.id),
+            basename(String(req.params.id)),
           );
           mkdirSync(dir, { recursive: true });
           cb(null, dir);
@@ -218,7 +211,7 @@ export class ProyekController {
     return this.proyekService.tambahDokumen(
       id,
       files,
-      user.userId,
+      user,
       formItemId || undefined,
       barisId?.slice(0, 255) || undefined,
     );
@@ -228,6 +221,6 @@ export class ProyekController {
   @Roles('SATKER', 'ADMINISTRATOR')
   @Delete('dokumen/:docId')
   removeDokumen(@Param('docId') docId: string, @CurrentUser() user: any) {
-    return this.proyekService.hapusDokumen(docId, user.userId);
+    return this.proyekService.hapusDokumen(docId, user);
   }
 }

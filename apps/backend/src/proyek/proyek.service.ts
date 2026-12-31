@@ -5,10 +5,9 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { AksiPemeriksaan, Prisma, StatusProyek } from '@prisma/client';
-import { unlink } from 'fs/promises';
+import { rm, unlink } from 'fs/promises';
 import { join } from 'path';
 
-import { cekSaldoKegiatan } from '../saldo-kegiatan/saldo';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { CreateProyekDto } from './dto/create-proyek.dto';
@@ -22,7 +21,7 @@ import {
 } from '../common/form-value-rows';
 import { UpdateProyekDto } from './dto/update-proyek.dto';
 import { QueryProyekDto } from './dto/query-proyek.dto';
-import { generateKodeProyek } from '../common/kode-generator';
+import { kodePaketBaru, kodeProyekBaru } from '../common/kode-generator';
 import {
   hitungSkorEvaluasi,
   ScoringTabDef,
@@ -36,25 +35,27 @@ import {
   paketRingkasDb,
   porsiRasio,
 } from './form-skor';
-import { LINTAS_KEGIATAN, roleEfektif } from '../auth/role';
-import { LABEL_STATUS, STATUS_TERKUNCI, cekBolehUbah, pemeriksa, wajibCatatan } from './alur-status';
+import { LINTAS_KEGIATAN } from '../auth/role';
+import { BUKAN_PENGUBAH, DI_LUAR_CAKUPAN, bolehLihat, bolehUbah, cakupanProyek } from './akses';
+import { LABEL_STATUS, STATUS_TERKUNCI, cekBolehUbah, wajibCatatan } from './alur-status';
 import { periodeOtomatis } from './periode';
 import { Perubahan, catatRiwayat, potretProyek } from './riwayat';
 import { PeriksaDto, PutuskanDto, QueryPemeriksaanDto } from './dto/pemeriksaan.dto';
 import {
-  cekIsianPaket,
   cekKategoriKegiatan,
-  cekRoKegiatan,
-  cekSaldo,
+  cekTahunPaket,
+  isiPaket,
   kolomPaket,
-  relasiPaketBaru,
   ringkasIsian,
   satkerPaket,
+  tahunPaketBaru,
 } from '../paket/paket-data';
 import {
+  beriIdPaket,
   cekTaggingDihapus,
   cekTaggingPaket,
   denganTambahan,
+  fieldPaket,
   fieldTagging,
   isianTersimpan,
   nilaiProyek,
@@ -63,17 +64,17 @@ import { cekIndikatorPaket, cekIndikatorProyek, KonfigIndikator, PaketSkor, pors
 import { PreviewSkorDto, FormValueDto } from './dto/preview-skor.dto';
 
 
-// Data paket utk rasio Valuasi & saldo (lihat paketRingkasDb).
+// Data paket utk rasio Valuasi (lihat paketRingkasDb).
 const paketRingkasInclude = {
   kategori: true,
-  ro: { select: { satuan: { select: { name: true } } } },
-  indikatorRo: { select: { satuan: true } },
   alokasi: {
     select: {
       status: true,
       total: true,
       outputTarget: true,
       outcomeTarget: true,
+      ro: { select: { satuan: { select: { name: true } } } },
+      satuanIro: true,
       komponen: { select: { jenis: true } },
     },
   },
@@ -92,7 +93,7 @@ const skorTerkunci = (p: { status: string; rincianSkor?: unknown }) =>
   p.status === 'APPROVED' && p.rincianSkor != null;
 
 /** Akun Balai/Satker: proyek selalu di balainya sendiri. */
-const balaiAkun = (user: any, balaiId?: number) =>
+export const balaiAkun = (user: any, balaiId?: number) =>
   user?.balaiId && !LINTAS_KEGIATAN.includes(user.role) ? user.balaiId : balaiId;
 /** Saklar izin satker cuma boleh diubah akun pusat/Balai. */
 const izinSatker = (user: any, nilai?: boolean) =>
@@ -112,30 +113,7 @@ const proyekInclude = Prisma.validator<Prisma.ProyekInclude>()({
   },
   paket: {
     where: { deletedAt: null },
-    include: {
-      ro: {
-        include: {
-          kro: { include: { kegiatan: { include: { program: true } } } },
-          satuan: true,
-        },
-      },
-      satker: { select: { id: true, name: true } },
-      kategori: true,
-      indikatorRo: {
-        include: {
-          indikatorRo: { include: { satuanList: { include: { satuan: true } } } },
-        },
-        orderBy: { order: Prisma.SortOrder.asc },
-      },
-      formValues: { include: { item: true, option: true } },
-      alokasi: {
-        include: { lokasi: true, komponen: true },
-        orderBy: [
-          { tahun: Prisma.SortOrder.asc },
-          { status: Prisma.SortOrder.asc },
-        ],
-      },
-    },
+    include: isiPaket,
     // Paket urut kode paket (kosong di akhir), lalu urutan dibuat.
     orderBy: [
       { kodePaket: { sort: Prisma.SortOrder.asc, nulls: Prisma.NullsOrder.last } },
@@ -143,15 +121,13 @@ const proyekInclude = Prisma.validator<Prisma.ProyekInclude>()({
     ],
   },
   wilayahSungai: true,
-  kegiatanPrioritas: {
-    include: { programPrioritas: { include: { prioritasNasional: true } } },
-  },
-  pkpn: true,
-  // sasaran* ikut di-include: form edit butuh id-nya utk isi dropdown SP/SK.
-  indikatorSasaranProgram: { include: { sasaranProgram: true } },
-  indikatorSasaranKegiatan: { include: { sasaranKegiatan: true } },
-  tematikRenja: true,
   dokumenPendukung: true,
+  // Jejak pengajuan dan pemeriksaan, terbaru dulu: tab Evaluasi dan kepala detail.
+  pemeriksaan: {
+    orderBy: { createdAt: Prisma.SortOrder.desc },
+    take: 20,
+    include: { user: { select: { name: true, role: { select: { name: true } } } } },
+  },
   formValues: { include: { item: true, option: true } },
 });
 
@@ -178,27 +154,8 @@ function lokasiData(dto: Partial<CreateProyekDto>) {
 }
 
 /** FormItem.key yang dibackup kolom Proyek tetap — nilainya dibaca langsung
- * dari input, TIDAK disimpan lagi ke ProyekFormValue (sudah ada tempatnya).
- * Dipertahankan supaya admin bisa nonaktifkan/atur score-nya di tab Dasar
- * Pelaksanaan/Kesiapan Teknis/Tematik tanpa nambah tabel baru. */
-const FIXED_ITEM_KEYS = new Set([
-  'sumberUsulanProyek',
-  'statusStudiLayak',
-  'statusDed',
-  'statusLarap',
-  'statusDokumenLingkungan',
-  'kewenangan',
-  'kebutuhanTanah',
-  'kegiatanPrioritasId',
-  'pkpnId',
-  'indikatorSasaranProgramId',
-  'indikatorSasaranKegiatanId',
-  'tematikRenjaId',
-  'fkb',
-  'fkw',
-  'mpa',
-  'taggingDinamis',
-]);
+ * dari input, TIDAK disimpan lagi ke ProyekFormValue (sudah ada tempatnya). */
+const FIXED_ITEM_KEYS = new Set(['sumberUsulanProyek', 'kewenangan', 'kebutuhanTanah']);
 
 const scoringTabInclude = Prisma.validator<Prisma.FormTabInclude>()({
   sections: {
@@ -216,19 +173,8 @@ type FormTabScoring = Prisma.FormTabGetPayload<{
   include: typeof scoringTabInclude;
 }>;
 
-/**
- * Batas kegiatan yang boleh dilihat/diubah seorang user. SUPER_ADMIN &
- * ADMINISTRATOR lintas kegiatan; role lain WAJIB terikat satu kegiatan
- * (Role.kegiatanId) dan cuma melihat proyek di kegiatan itu.
- */
-function filterKegiatan(user: any): Prisma.ProyekWhereInput | null {
-  if (LINTAS_KEGIATAN.includes(user?.role)) return null;
-  if (!user?.kegiatanId) return null;
-  return { kegiatanId: user.kegiatanId };
-}
-
 /** Kegiatan yang boleh dipakai akun ini untuk proyek baru. */
-function kegiatanAkun(user: any, kegiatanId?: string): string | undefined {
+export function kegiatanAkun(user: any, kegiatanId?: string): string | undefined {
   if (LINTAS_KEGIATAN.includes(user?.role)) return kegiatanId;
   const terkunci = user?.kegiatanId ?? user?.balaiKegiatanId;
   if (terkunci && kegiatanId && kegiatanId !== terkunci)
@@ -246,10 +192,9 @@ export class ProyekService {
   /**
    * Skor evaluasi dihitung dari struktur Form Proyek (Master Data) kegiatan
    * proyek, bukan lagi checklist tetap (lihat form-skor.ts). Item
-   * yang dibackup kolom Proyek tetap (Dasar Pelaksanaan/Kesiapan
-   * Teknis/Tematik) nilainya diambil dari `input`; item Valuasi dari rasio
-   * dana/output/outcome; sisanya (Kategori Proyek, Kinerja) dari
-   * `formValues` yang dikirim client.
+   * yang dibackup kolom Proyek tetap nilainya diambil dari `input`; item
+   * Valuasi dari rasio dana/output/outcome; sisanya dari `formValues` yang
+   * dikirim client.
    */
   private async hitungEvaluasi(
     tx: Prisma.TransactionClient,
@@ -268,13 +213,15 @@ export class ProyekService {
     paketSkor: PaketSkor[] = [],
   ): Promise<{
     skorEvaluasi: number | null;
-    formValueCreates: Prisma.ProyekFormValueCreateManyProyekInput[];
+    /** Isian yang disimpan; dipanggil terpisah karena menolak isian yang
+     * salah, sedangkan pratinjau skor jalan selagi pengisi mengetik. */
+    barisIsian: () => FormValueRow[];
     rincian?: RincianTab[];
     /** Field aktif: isian field yang disembunyikan admin tidak ikut dihapus saat edit. */
     itemIds?: string[];
   }> {
     if (!kegiatanId) {
-      return { skorEvaluasi: null, formValueCreates: [] };
+      return { skorEvaluasi: null, barisIsian: () => [] };
     }
 
     const formTabs = await tx.formTab.findMany({
@@ -392,16 +339,14 @@ export class ProyekService {
     const rincian = rincianSkor(tabs, lookup);
 
     // Simpan cuma item yang BUKAN backed kolom fixed/rasio — itu sudah
-    // tersimpan di kolomnya sendiri (mis. Kategori Proyek, item Kinerja).
-    const formValueCreates: Prisma.ProyekFormValueCreateManyProyekInput[] =
+    // tersimpan di kolomnya sendiri.
+    const barisIsian = () =>
       toFormValueRows(
         allItems,
-        formValues?.filter(
-          (f) => !FIXED_ITEM_KEYS.has(f.key) && !nilaiRasio.has(f.key),
-        ),
+        formValues?.filter((f) => !FIXED_ITEM_KEYS.has(f.key) && !nilaiRasio.has(f.key)),
       );
 
-    return { skorEvaluasi, formValueCreates, rincian, itemIds: allItems.map((i) => i.id) };
+    return { skorEvaluasi, barisIsian, rincian, itemIds: allItems.map((i) => i.id) };
   }
 
   /** Preview skor evaluasi tanpa menyimpan apa pun — dipakai form Proyek
@@ -450,8 +395,9 @@ export class ProyekService {
       throw new BadRequestException(
         `Form kegiatan ${kegiatanId} belum disusun admin (Master Data › Form Proyek)`,
       );
-    for (const p of dto.paket ?? []) cekIsianPaket(p);
-    if (dto.paket?.length && userRole !== 'ADMINISTRATOR') {
+    const paket = dto.paket ?? [];
+    beriIdPaket(paket);
+    if (paket.length && userRole !== 'ADMINISTRATOR') {
       const balai = await this.prisma.balai.findUnique({
         where: { id: dto.balaiId },
         select: { isActive: true },
@@ -466,108 +412,82 @@ export class ProyekService {
     const proyek = await this.prisma.$transaction(async (tx) => {
       // Kode Proyek & Kode Paket digenerate otomatis, tidak lagi diisi
       // manual — lihat src/common/kode-generator.ts.
-      const kodeProyek = await generateKodeProyek(tx);
-      const proyekPart = kodeProyek.slice(2);
+      const [kodeProyek] = await kodeProyekBaru(tx);
+      const [kodePaket] = await kodePaketBaru(tx, [[kodeProyek, paket.length]]);
 
-      await cekRoKegiatan(tx, kegiatanId, (dto.paket ?? []).map((p) => p.roId));
-      await cekKategoriKegiatan(tx, kegiatanId, (dto.paket ?? []).map((p) => p.kategoriId));
-      const fields = dto.paket?.length
-        ? denganTambahan(await fieldTagging(tx, kegiatanId), dto.formValues)
-        : [];
-      for (const p of dto.paket ?? [])
-        await cekTaggingPaket(tx, fields, nilaiProyek(dto, dto.formValues), p);
-      await cekIndikatorProyek(tx, kegiatanId, dto.formValues);
-      for (const p of dto.paket ?? []) await cekIndikatorPaket(tx, kegiatanId, p);
-      for (const p of dto.paket ?? [])
-        p.satkerId = await satkerPaket(tx, user, dto.balaiId, p.satkerId);
-      // Anggaran semua paket, volume paket UTAMA — rasio Valuasi & saldo.
-      const ringkasan = (await Promise.all((dto.paket ?? []).map((p) => ringkasIsian(tx, p)))).flat();
-      cekSaldo(dto, ringkasan);
-      await cekSaldoKegiatan(tx, kegiatanId, [], (dto.paket ?? []).flatMap((p) => p.alokasi ?? []));
-      const perKategori = ringkasPerKategori(ringkasan);
+      await cekKategoriKegiatan(tx, kegiatanId, paket.map((p) => p.kategoriId));
       const kategoriPaket = await tx.kategoriProyek.findMany({
-        where: { id: { in: (dto.paket ?? []).flatMap((p) => p.kategoriId ?? []) } },
+        where: { id: { in: paket.flatMap((p) => p.kategoriId ?? []) } },
       });
-      const { skorEvaluasi, formValueCreates } = await this.hitungEvaluasi(
+      const fields = paket.length ? denganTambahan(await fieldTagging(tx, kegiatanId), dto.formValues) : [];
+      const sekandung = paket.map((p) => ({
+        id: p.id!,
+        name: p.name,
+        kategori: kategoriPaket.find((k) => k.id === p.kategoriId),
+      }));
+      for (const p of paket) {
+        await cekTahunPaket(tx, kegiatanId, p);
+        await cekTaggingPaket(tx, [...fields, fieldPaket(sekandung, p.id)], nilaiProyek(dto, dto.formValues), p);
+        await cekIndikatorPaket(tx, kegiatanId, p);
+        p.satkerId = await satkerPaket(tx, user, dto.balaiId, p.satkerId);
+      }
+      await cekIndikatorProyek(tx, kegiatanId, dto.formValues);
+      // Anggaran semua paket, volume paket UTAMA — rasio Valuasi.
+      const perKategori = ringkasPerKategori(
+        (await Promise.all(paket.map((p) => ringkasIsian(tx, p)))).flat(),
+      );
+      const { skorEvaluasi, barisIsian } = await this.hitungEvaluasi(
         tx,
         dto,
         kegiatanId,
         perKategori,
         dto.formValues,
         undefined,
-        (dto.paket ?? []).map((p) => ({
+        paket.map((p) => ({
           kategori: kategoriPaket.find((k) => k.id === p.kategoriId),
           nilai: Object.fromEntries((p.formValues ?? []).map((f) => [f.key, f.value])),
         })),
       );
 
       const paketValues = await Promise.all(
-        (dto.paket ?? []).map((p) =>
-          paketFormValueRows(tx, p.roId, p.formValues),
-        ),
+        paket.map((p) => paketFormValueRows(tx, kegiatanId, p.formValues)),
       );
 
       return tx.proyek.create({
         data: {
           balaiId: dto.balaiId,
           kegiatanId,
-          periodeId: await periodeOtomatis(tx, (dto.paket ?? []).map((p) => p.tahunMulai)),
+          periodeId: await periodeOtomatis(tx, paket.flatMap((p) => p.alokasi!.map((a) => a.tahun))),
           kodeProyek,
           projectName: dto.projectName,
           kewenangan: (dto.kewenangan ?? 'PUSAT') as any,
           ...lokasiData(dto),
           kebutuhanTanah: dto.kebutuhanTanah ?? false,
           wilayahSungaiId: dto.wilayahSungaiId,
-          kegiatanPrioritasId: dto.kegiatanPrioritasId,
           skorEvaluasi,
-          formValues: formValueCreates.length
-            ? { create: formValueCreates }
-            : undefined,
-          tahunStudiLayak: dto.tahunStudiLayak,
-          statusStudiLayak: dto.statusStudiLayak as any,
-          tahunDed: dto.tahunDed,
-          statusDed: dto.statusDed as any,
-          tahunLarap: dto.tahunLarap,
-          statusLarap: dto.statusLarap as any,
-          tahunDokumenLingkungan: dto.tahunDokumenLingkungan,
-          statusDokumenLingkungan: dto.statusDokumenLingkungan as any,
+          formValues: { create: barisIsian() },
           sumberUsulanProyek: dto.sumberUsulanProyek,
           sumberUsulanLainnya: dto.sumberUsulanLainnya,
           justifikasiProyek: dto.justifikasiProyek,
-          pkpnId: dto.pkpnId,
-          indikatorSasaranProgramId: dto.indikatorSasaranProgramId,
-          indikatorSasaranKegiatanId: dto.indikatorSasaranKegiatanId,
-          tematikRenjaId: dto.tematikRenjaId,
-          fkb: dto.fkb ?? [],
-          fkw: dto.fkw ?? [],
-          mpa: dto.mpa ?? [],
-          taggingDinamis: dto.taggingDinamis ?? [],
-          catatanPembina: dto.catatanPembina,
-          catatanSspsda: dto.catatanSspsda,
           status: 'DRAFT',
           createdById: userId,
-          saldoVolumeRo: dto.saldoVolumeRo,
-          saldoVolumeIro: dto.saldoVolumeIro,
           satkerBolehUbahPaket: izinSatker(user, dto.satkerBolehUbahPaket),
 
-          paket: dto.paket
-            ? {
-                create: dto.paket.map((p, idx) => ({
-                  kodePaket: `PA${proyekPart}${String(idx + 1).padStart(4, '0')}`,
-                  ...kolomPaket(p),
-                  ...relasiPaketBaru(p),
-                  formValues: paketValues[idx].length
-                    ? { create: paketValues[idx] }
-                    : undefined,
-                })),
-              }
-            : undefined,
+          paket: {
+            create: paket.map((p, idx) => ({
+              id: p.id,
+              kodePaket: kodePaket[idx],
+              ...kolomPaket(p),
+              alokasi: tahunPaketBaru(p),
+              formValues: { create: paketValues[idx] },
+            })),
+          },
         },
         include: proyekInclude,
       });
     });
 
-    await this.redis.delByPrefix('proyek:list:');
+    await this.redis.gantiVersi('proyek');
     await catatRiwayat(this.prisma, { proyekId: proyek.id, userId, aksi: 'Proyek dibuat', selaluCatat: true });
     return proyek;
   }
@@ -593,24 +513,6 @@ export class ProyekService {
     return entri.map((e) => e.proyekId);
   }
 
-  /** Proyek yang boleh dilihat user (dipakai daftar proyek & ringkasan dashboard). */
-  private whereAkses(user: any): Prisma.ProyekWhereInput {
-    const where: Prisma.ProyekWhereInput = {};
-    // Verifikator (termasuk role turunannya, mis. VERIFIKATOR_7691) melihat
-    // semua proyek dalam cakupannya, bukan cuma buatannya sendiri.
-    if (
-      !LINTAS_KEGIATAN.includes(user.role) &&
-      !pemeriksa(user)
-    ) {
-      where.createdById = user.userId;
-    }
-    // Role yang terikat 1 kegiatan (mis. operator 7691) tidak boleh melihat
-    // proyek kegiatan lain, termasuk VERIFICATOR.
-    const scope = filterKegiatan(user);
-    if (scope) Object.assign(where, scope);
-    return where;
-  }
-
   /**
    * Angka dashboard dihitung di database atas SEMUA proyek yang boleh
    * dilihat user (bukan halaman pertama daftar proyek): jumlah per status,
@@ -618,8 +520,9 @@ export class ProyekService {
    * dan 6 proyek yang terakhir diubah.
    */
   async ringkasan(user: any) {
-    const where = this.whereAkses(user);
+    const where = cakupanProyek(user);
     const whereAlokasi: Prisma.AlokasiWhereInput = {
+      total: { gt: 0 },
       paket: { deletedAt: null, proyek: where },
     };
     const [jumlahProyek, perStatus, alokasi, lokasi, terbaru, periodeAktif] =
@@ -632,23 +535,17 @@ export class ProyekService {
           _sum: { total: true, rm: true, rmp: true, pln: true, sbsn: true, kpbu: true },
           orderBy: { tahun: 'asc' },
         }),
-        // Peta mini Dashboard: proyek yang sudah punya titik/garis/poligon.
-        this.prisma.proyek.findMany({
-          where: {
-            ...where,
-            OR: [
-              { latitude: { not: null }, longitude: { not: null } },
-              { coordinates: { not: Prisma.AnyNull } },
-            ],
-          },
+        // Peta Dashboard: paket yang sudah punya titik/garis/area.
+        this.prisma.paket.findMany({
+          where: { deletedAt: null, tipeKoordinat: { not: null }, proyek: where },
           select: {
             id: true,
-            projectName: true,
-            status: true,
+            name: true,
             tipeKoordinat: true,
             latitude: true,
             longitude: true,
             coordinates: true,
+            proyek: { select: { id: true, projectName: true, status: true } },
           },
         }),
         this.prisma.proyek.findMany({
@@ -670,7 +567,7 @@ export class ProyekService {
     // ponytail: dihitung di aplikasi; pindah ke SQL bila paket puluhan ribu.
     const rencanaLalu = await this.prisma.alokasi.findMany({
       where: {
-        status: { in: ['RENCANA', 'REALISASI'] },
+        total: { gt: 0 },
         tahun: { lte: new Date().getFullYear() },
         paket: { deletedAt: null, proyek: { ...where, status: 'APPROVED' } },
       },
@@ -705,11 +602,11 @@ export class ProyekService {
       query;
     const skip = (page - 1) * limit;
 
-    const cacheKey = `proyek:list:${user.userId}:${user.role}:${user.kegiatanId ?? ''}:${status ?? ''}:${page}:${limit}:${search ?? ''}:${periodeId ?? ''}:${importTerakhir ?? ''}`;
+    const cacheKey = `proyek:${await this.redis.versi('proyek')}:list:${user.userId}:${user.role}:${user.kegiatanId ?? ''}:${user.balaiId ?? ''}:${status ?? ''}:${page}:${limit}:${search ?? ''}:${periodeId ?? ''}:${importTerakhir ?? ''}`;
     const cached = await this.redis.get(cacheKey);
     if (cached) return cached;
 
-    const where = this.whereAkses(user);
+    const where = cakupanProyek(user);
     if (status) where.status = status as any;
     if (periodeId) where.periodeId = Number(periodeId);
     if (search) where.projectName = { contains: search, mode: 'insensitive' };
@@ -735,12 +632,12 @@ export class ProyekService {
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
 
-    await this.redis.setWithPrefix('proyek:list:', cacheKey, result, 60);
+    await this.redis.set(cacheKey, result, 60);
     return result;
   }
 
   async findOne(id: string, user: any) {
-    const cacheKey = `proyek:${id}`;
+    const cacheKey = `proyek:${await this.redis.versi('proyek')}:${id}`;
     // Cache dipakai sebagai sumber data, TAPI otorisasi di bawah tetap
     // jalan untuk hasil cache — jangan pernah return lebih awal di sini.
     const proyek: any =
@@ -752,25 +649,7 @@ export class ProyekService {
 
     if (!proyek) throw new NotFoundException('Proyek tidak ditemukan');
 
-    if (
-      !LINTAS_KEGIATAN.includes(user.role) &&
-      !pemeriksa(user) &&
-      proyek.createdById !== user.userId
-    ) {
-      throw new ForbiddenException('Anda tidak memiliki akses ke proyek ini');
-    }
-
-    // Role terikat kegiatan: proyek di luar kegiatannya tidak boleh dibuka
-    // walaupun dia yang membuat (mis. setelah role-nya dipindah).
-    if (
-      !LINTAS_KEGIATAN.includes(user.role) &&
-      user.kegiatanId &&
-      proyek.kegiatanId !== user.kegiatanId
-    ) {
-      throw new ForbiddenException(
-        'Proyek ini di luar kegiatan yang Anda tangani',
-      );
-    }
+    if (!bolehLihat(user, proyek)) throw new ForbiddenException(DI_LUAR_CAKUPAN);
 
     // Form kegiatan bisa diubah admin kapan saja — skor selalu mengikuti
     // form yang sekarang; kalau beda dari yang tersimpan, simpan yang baru.
@@ -780,7 +659,7 @@ export class ProyekService {
       const tersimpan = proyek.skorEvaluasi == null ? null : Number(proyek.skorEvaluasi);
       if (hasil && (hasil.skorEvaluasi !== tersimpan || proyek.status === 'APPROVED')) {
         Object.assign(proyek, await this.simpanSkor(id, hasil));
-        await this.invalidateCache(id);
+        await this.redis.gantiVersi('proyek');
       }
     }
 
@@ -801,13 +680,13 @@ export class ProyekService {
   ) {
     const sebelum = await potretProyek(this.prisma, id);
     const statusLama = (await this.prisma.proyek.findUnique({ where: { id }, select: { status: true } }))?.status;
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.proyek.update({ where: { id }, data: { status }, include: proyekInclude }),
+    const [, updated] = await this.prisma.$transaction([
       this.prisma.pemeriksaanProyek.create({
         data: { proyekId: id, aksi, catatan: catatan?.trim() || null, userId: user.userId },
       }),
+      this.prisma.proyek.update({ where: { id }, data: { status }, include: proyekInclude }),
     ]);
-    await this.invalidateCache(id);
+    await this.redis.gantiVersi('proyek');
     const labelAksi: Record<AksiPemeriksaan, string> = {
       AJUKAN: statusLama === 'DIKEMBALIKAN' ? 'Diajukan ulang' : 'Diajukan',
       SESUAI: 'Pemeriksaan: Sesuai',
@@ -867,6 +746,7 @@ export class ProyekService {
   /** Pengisi mengajukan (Draft) atau mengajukan ulang (Dikembalikan). */
   async ajukan(id: string, user: any) {
     const proyek = await this.findOne(id, user);
+    if (!bolehUbah(user, proyek)) throw new ForbiddenException(BUKAN_PENGUBAH);
     if (!['DRAFT', 'DIKEMBALIKAN'].includes(proyek.status))
       throw new BadRequestException(
         `Proyek berstatus ${LABEL_STATUS[proyek.status as StatusProyek]} tidak bisa diajukan`,
@@ -876,7 +756,7 @@ export class ProyekService {
     return this.ubahStatus(id, user, 'DIAJUKAN', 'AJUKAN');
   }
 
-  /** Hasil Verifikator/Operator: Sesuai -> Diperiksa; Perlu revisi -> Dikembalikan (catatan wajib). */
+  /** Hasil Pembina/Verifikator/Operator: Sesuai -> Diperiksa; Perlu revisi -> Dikembalikan (catatan wajib). */
   async periksa(id: string, user: any, dto: PeriksaDto) {
     const proyek = await this.findOne(id, user);
     if (proyek.status !== 'DIAJUKAN')
@@ -915,21 +795,10 @@ export class ProyekService {
     return { berhasil, gagal };
   }
 
-  /** Jejak pengajuan/pemeriksaan 1 proyek (terbaru dulu) — banner di detail. */
-  async riwayatPemeriksaan(id: string, user: any) {
-    await this.findOne(id, user);
-    return this.prisma.pemeriksaanProyek.findMany({
-      where: { proyekId: id },
-      orderBy: { createdAt: 'desc' },
-      take: 20,
-      include: { user: { select: { name: true, role: { select: { name: true } } } } },
-    });
-  }
-
   /** Menu Pemeriksaan: daftar per tab + jumlah tiap tab, dalam cakupan akun. */
   async daftarPemeriksaan(user: any, q: QueryPemeriksaanDto) {
-    const scope: Prisma.ProyekWhereInput = { ...(filterKegiatan(user) ?? {}) };
-    if (q.kegiatanId) scope.kegiatanId = q.kegiatanId;
+    const scope = cakupanProyek(user);
+    if (q.kegiatanId && !scope.kegiatanId) scope.kegiatanId = q.kegiatanId;
     if (q.balaiId) scope.balaiId = Number(q.balaiId);
     const statusTab: Record<string, StatusProyek[]> = {
       perlu: ['DIAJUKAN'],
@@ -1010,11 +879,7 @@ export class ProyekService {
       },
     });
     if (!proyek) throw new NotFoundException('Proyek tidak ditemukan');
-    if (
-      !LINTAS_KEGIATAN.includes(user.role) &&
-      proyek.createdById !== user.userId
-    )
-      throw new ForbiddenException('Bukan proyek milik anda');
+    if (!bolehUbah(user, proyek)) throw new ForbiddenException(BUKAN_PENGUBAH);
     cekBolehUbah(proyek.status);
     const sebelum = await potretProyek(this.prisma, id);
 
@@ -1022,16 +887,16 @@ export class ProyekService {
     const kegiatanId = proyek.kegiatanId ?? kegiatanAkun(user, dto.kegiatanId) ?? null;
     // Total per kategori, semua tahun (alokasi RENCANA) — rasio Valuasi.
     const perKategori = ringkasPerKategori(proyek.paket.flatMap(paketRingkasDb));
-    cekSaldo({ ...proyek, ...dto }, proyek.paket.flatMap(paketRingkasDb));
+    // Isian yang tidak dikirim tetap yang tersimpan.
+    const tersimpan = isianTersimpan(proyek.formValues) as FormValueDto[];
+    const isian = dto.formValues ?? tersimpan;
     if (proyek.paket.length) {
-      // Kolom yang tidak dikirim (undefined) tetap nilai lama.
       const kiriman = Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined));
-      const tersimpan = isianTersimpan(proyek.formValues);
       await cekTaggingDihapus(
         this.prisma,
         denganTambahan(await fieldTagging(this.prisma, kegiatanId), tersimpan),
         nilaiProyek(proyek, tersimpan),
-        nilaiProyek({ ...proyek, ...kiriman }, dto.formValues),
+        nilaiProyek({ ...proyek, ...kiriman }, isian),
         proyek.paket,
       );
     }
@@ -1041,78 +906,50 @@ export class ProyekService {
     // Skor evaluasi dihitung ulang tiap kali proyek disimpan dari struktur
     // Form Proyek (Master Data) — lihat hitungEvaluasi/form-skor.ts.
     // Bukan $transaction — cuma pembacaan sebelum satu nested-write .update().
-    const { skorEvaluasi, formValueCreates, itemIds } = await this.hitungEvaluasi(
+    const { skorEvaluasi, barisIsian, itemIds } = await this.hitungEvaluasi(
       this.prisma,
       { ...proyek, ...dto },
       kegiatanId,
       perKategori,
-      dto.formValues,
+      isian,
       id,
       proyek.paket.map(paketSkorDb),
     );
+    const isianBaru = dto.formValues && barisIsian();
 
     const updated = await this.prisma.proyek.update({
       where: { id },
       data: {
         // kodeProyek sengaja tidak diikutkan — permanen sejak dibuat.
         skorEvaluasi,
-        formValues: {
+        formValues: isianBaru && {
           deleteMany: itemIds ? { itemId: { in: itemIds } } : {},
-          create: formValueCreates,
+          create: isianBaru,
         },
         balaiId: balaiAkun(user, dto.balaiId),
         kegiatanId: proyek.kegiatanId ? undefined : kegiatanId,
         projectName: dto.projectName,
         kewenangan: dto.kewenangan as any,
         ...lokasiData(dto),
-        // Akun Satker cuma boleh ubah saldo kalau saklar izin menyala.
-        ...(izinSatker(user, true) === undefined && !proyek.satkerBolehUbahPaket
-          ? {}
-          : {
-              saldoVolumeRo: dto.saldoVolumeRo,
-              saldoVolumeIro: dto.saldoVolumeIro,
-            }),
         satkerBolehUbahPaket: izinSatker(user, dto.satkerBolehUbahPaket),
         kebutuhanTanah: dto.kebutuhanTanah,
         wilayahSungaiId: dto.wilayahSungaiId,
-        kegiatanPrioritasId: dto.kegiatanPrioritasId,
-        tahunStudiLayak: dto.tahunStudiLayak,
-        statusStudiLayak: dto.statusStudiLayak as any,
-        tahunDed: dto.tahunDed,
-        statusDed: dto.statusDed as any,
-        tahunLarap: dto.tahunLarap,
-        statusLarap: dto.statusLarap as any,
-        tahunDokumenLingkungan: dto.tahunDokumenLingkungan,
-        statusDokumenLingkungan: dto.statusDokumenLingkungan as any,
         sumberUsulanProyek: dto.sumberUsulanProyek,
         sumberUsulanLainnya: dto.sumberUsulanLainnya,
         justifikasiProyek: dto.justifikasiProyek,
-        pkpnId: dto.pkpnId,
-        indikatorSasaranProgramId: dto.indikatorSasaranProgramId,
-        indikatorSasaranKegiatanId: dto.indikatorSasaranKegiatanId,
-        tematikRenjaId: dto.tematikRenjaId,
-        fkb: dto.fkb,
-        fkw: dto.fkw,
-        mpa: dto.mpa,
-        taggingDinamis: dto.taggingDinamis,
-        catatanPembina: dto.catatanPembina,
-        catatanSspsda: dto.catatanSspsda,
       },
       include: proyekInclude,
     });
-    if (
-      dto.formValues &&
-      (await this.buangDokumenBaris(id, itemIds, proyek.formValues, formValueCreates as FormValueRow[]))
-    )
+    if (isianBaru && (await this.buangDokumenBaris(id, itemIds, proyek.formValues, isianBaru)))
       updated.dokumenPendukung = await this.prisma.dokumenPendukung.findMany({ where: { proyekId: id } });
 
-    await this.invalidateCache(id);
+    await this.redis.gantiVersi('proyek');
     await catatRiwayat(this.prisma, { proyekId: id, userId: user.userId, aksi: 'Edit proyek', sebelum });
     return updated;
   }
 
-  /** Pilihan tambahan (nama di rincian) yang dihapus pengisi: dokumennya ikut
-   * dihapus, termasuk file yang diunggah untuk baris yang tidak jadi disimpan
+  /** Pilihan tambahan atau baris daftar (nama di rincian) yang dihapus
+   * pengisi: dokumennya ikut dihapus, termasuk file yang diunggah untuk baris yang tidak jadi disimpan
    * (id baris baru selalu berawalan "x-"). `itemIds` = kolom yang tampil di
    * form; milik kolom tersembunyi dibiarkan. Mengembalikan jumlah yang dibuang. */
   private async buangDokumenBaris(
@@ -1149,20 +986,23 @@ export class ProyekService {
       !LINTAS_KEGIATAN.includes(user.role) &&
       proyek.createdById !== user.userId
     ) {
-      throw new ForbiddenException('Bukan proyek milik anda');
+      throw new ForbiddenException('Proyek hanya bisa dihapus pembuatnya atau Admin');
     }
     // Admin boleh menghapus kapan saja; pengisi hanya sebelum diajukan.
     if (!LINTAS_KEGIATAN.includes(user.role)) cekBolehUbah(proyek.status);
 
     await this.prisma.proyek.delete({ where: { id } });
-    await this.invalidateCache(id);
+    await rm(join(process.cwd(), 'uploads', 'proyek', proyek.id), { recursive: true, force: true }).catch(
+      () => undefined, // sama seperti buangDokumen: berkas yang gagal dibuang tidak menggagalkan penghapusan
+    );
+    await this.redis.gantiVersi('proyek');
     return { message: 'Proyek berhasil dihapus' };
   }
 
   async tambahDokumen(
     proyekId: string,
     files: Express.Multer.File[],
-    userId: string,
+    user: any,
     formItemId?: string,
     // Pilihan centang pemilik dokumen (FormItem.lampiran).
     barisId?: string,
@@ -1170,8 +1010,15 @@ export class ProyekService {
     const proyek = await this.prisma.proyek.findUnique({
       where: { id: proyekId },
     });
-    if (!proyek) throw new NotFoundException('Proyek tidak ditemukan');
-    cekBolehUbah(proyek.status);
+    try {
+      if (!proyek) throw new NotFoundException('Proyek tidak ditemukan');
+      if (!bolehUbah(user, proyek)) throw new ForbiddenException(BUKAN_PENGUBAH);
+      cekBolehUbah(proyek.status);
+    } catch (e) {
+      // Berkasnya sudah ditulis ke disk sebelum sampai di sini, jadi dibuang lagi kalau ditolak.
+      await Promise.all((files ?? []).map((f) => unlink(f.path).catch(() => undefined)));
+      throw e;
+    }
     const sebelum = await potretProyek(this.prisma, proyekId);
     if (!files?.length) {
       throw new BadRequestException('Tidak ada file yang diupload');
@@ -1192,7 +1039,7 @@ export class ProyekService {
             filePath: `proyek/${proyekId}/${f.filename}`,
             mimeType: f.mimetype,
             size: f.size,
-            uploadedById: userId,
+            uploadedById: user.userId,
           },
         }),
       ),
@@ -1204,8 +1051,8 @@ export class ProyekService {
       await this.recalcSkorEvaluasi(proyekId);
     }
 
-    await this.invalidateCache(proyekId);
-    await catatRiwayat(this.prisma, { proyekId, userId, aksi: 'Tambah dokumen', sebelum });
+    await this.redis.gantiVersi('proyek');
+    await catatRiwayat(this.prisma, { proyekId, userId: user.userId, aksi: 'Tambah dokumen', sebelum });
     return created;
   }
 
@@ -1274,23 +1121,19 @@ export class ProyekService {
     );
   }
 
-  async hapusDokumen(docId: string, userId?: string) {
+  async hapusDokumen(docId: string, user: any) {
     const dokumen = await this.prisma.dokumenPendukung.findUnique({
       where: { id: docId },
     });
     if (!dokumen) throw new NotFoundException('Dokumen tidak ditemukan');
-    const pemilik = await this.prisma.proyek.findUnique({ where: { id: dokumen.proyekId }, select: { status: true } });
-    if (pemilik) cekBolehUbah(pemilik.status);
+    const pemilik = await this.prisma.proyek.findUniqueOrThrow({ where: { id: dokumen.proyekId } });
+    if (!bolehUbah(user, pemilik)) throw new ForbiddenException(BUKAN_PENGUBAH);
+    cekBolehUbah(pemilik.status);
     const sebelum = await potretProyek(this.prisma, dokumen.proyekId);
 
     await this.buangDokumen(dokumen);
-    await this.invalidateCache(dokumen.proyekId);
-    await catatRiwayat(this.prisma, { proyekId: dokumen.proyekId, userId, aksi: 'Hapus dokumen', sebelum });
+    await this.redis.gantiVersi('proyek');
+    await catatRiwayat(this.prisma, { proyekId: dokumen.proyekId, userId: user.userId, aksi: 'Hapus dokumen', sebelum });
     return { message: 'Dokumen berhasil dihapus' };
-  }
-
-  private async invalidateCache(id: string) {
-    await this.redis.del(`proyek:${id}`);
-    await this.redis.delByPrefix('proyek:list:');
   }
 }

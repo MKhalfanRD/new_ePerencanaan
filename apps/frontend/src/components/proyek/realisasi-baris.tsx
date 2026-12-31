@@ -5,7 +5,7 @@ import { Loader2, Pencil, Plus } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { AngkaInput } from "./paket-dialog";
+import { AngkaInput } from "@/components/ui/angka-input";
 import { SUMBER_DANA, type SumberDana } from "./paket-template";
 import { LABEL_SD, WARNA_SD } from "@/components/anggaran/saldo-kegiatan";
 import api from "@/lib/api";

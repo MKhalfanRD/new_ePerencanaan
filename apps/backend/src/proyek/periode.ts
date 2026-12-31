@@ -10,8 +10,7 @@ interface Periode {
 }
 
 /** Periode proyek mengikuti tahun paket paling awal. Tanpa paket, atau
- * tahunnya di luar semua periode = periode aktif. Sama persis dengan
- * frontend lib/periode.ts. */
+ * tahunnya di luar semua periode = periode aktif. */
 export function pilihPeriode<T extends Periode>(
   periodes: T[],
   tahun: (number | null | undefined)[],

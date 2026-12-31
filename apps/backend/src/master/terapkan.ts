@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { deepStrictEqual, strictEqual } from 'assert';
+import { kolomDaftar, KolomDaftar } from '../common/daftar-isian';
 
 /**
  * "Terapkan ke kegiatan lain": pengaturan satu isian, bagian, atau tab
@@ -119,6 +120,18 @@ export function kunciUnik(dasar: string, dipakai: Set<string>) {
 
 const json = (v: Prisma.JsonValue) => v ?? Prisma.DbNull;
 
+/** Kolom isian DAFTAR disamakan; kolom yang cuma ada di sana disembunyikan,
+ * dan yang jenisnya berbeda tetap memakai jenisnya, supaya isinya aman. */
+export function gabungKolom(asal: unknown, sana: unknown): KolomDaftar[] {
+  const ada = kolomDaftar(sana);
+  const kolom = kolomDaftar(asal).map((k) => ({
+    ...k,
+    jenis: ada.find((x) => x.key === k.key)?.jenis ?? k.jenis,
+  }));
+  const sisa = ada.filter((x) => !kolom.some((k) => k.key === x.key));
+  return [...kolom, ...sisa.map((k) => ({ ...k, aktif: false }))];
+}
+
 export async function terapkanKe(
   tx: Prisma.TransactionClient,
   asal: Asal,
@@ -205,6 +218,11 @@ export async function terapkanKe(
         ...syarat,
         rasio: json(i.rasio),
         subLabels: json(i.subLabels),
+        tagging: i.tagging,
+        konfig:
+          i.fieldType === 'DAFTAR'
+            ? { kolom: gabungKolom(i.konfig, ada?.konfig) as unknown as Prisma.JsonArray }
+            : Prisma.DbNull,
         indikator: i.indikator
           ? {
               ...(i.indikator as Prisma.JsonObject),
@@ -307,5 +325,10 @@ if (require.main === module) {
   deepStrictEqual(sisip(['x1', 'x4'], ['x1'], ['n']), ['x1', 'n', 'x4']);
   deepStrictEqual(sisip(['x1'], [undefined], ['n']), ['n', 'x1']);
   strictEqual(kunciUnik('indikator01', new Set(['indikator01', 'indikator01-2'])), 'indikator01-3');
+  const k = (key: string, jenis = 'TEKS', x = {}) => ({ key, label: key, jenis, ...x });
+  deepStrictEqual(
+    gabungKolom({ kolom: [k('nama'), k('vol'), k('luas', 'ANGKA')] }, { kolom: [k('nama'), k('vol', 'ANGKA'), k('ket')] }),
+    [k('nama'), k('vol', 'ANGKA'), k('luas', 'ANGKA'), k('ket', 'TEKS', { aktif: false })],
+  );
   console.log('terapkan OK');
 }

@@ -24,6 +24,7 @@ import {
 @ApiBearerAuth()
 @Controller('alokasi')
 @UseGuards(JwtAuthGuard, RolesGuard)
+// Alokasi diisi lewat /paket yang memeriksa akses proyeknya; jalur ini khusus Admin.
 export class AlokasiController {
   constructor(private readonly alokasiService: AlokasiService) {}
 
@@ -33,7 +34,7 @@ export class AlokasiController {
   // ============================================
 
   @ApiOperation({ summary: 'Edit lokasi alokasi' })
-  @Roles('SATKER', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Patch('lokasi/:lokasiId')
   updateLokasi(
     @Param('lokasiId') lokasiId: string,
@@ -43,7 +44,7 @@ export class AlokasiController {
   }
 
   @ApiOperation({ summary: 'Hapus lokasi alokasi' })
-  @Roles('SATKER', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Delete('lokasi/:lokasiId')
   removeLokasi(@Param('lokasiId') lokasiId: string) {
     return this.alokasiService.removeLokasi(lokasiId);
@@ -54,7 +55,7 @@ export class AlokasiController {
   // ============================================
 
   @ApiOperation({ summary: 'Tambah alokasi ke proyek' })
-  @Roles('SATKER', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Post()
   create(@Body() dto: CreateAlokasiDto) {
     return this.alokasiService.create(dto);
@@ -63,21 +64,21 @@ export class AlokasiController {
   @ApiOperation({
     summary: 'Detail alokasi lengkap (nomenklatur, lokasi, histori)',
   })
-  @Roles('SATKER', 'VERIFICATOR', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.alokasiService.findOne(id);
   }
 
   @ApiOperation({ summary: 'Lihat histori perubahan alokasi' })
-  @Roles('SATKER', 'VERIFICATOR', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Get(':id/histori')
   getHistori(@Param('id') id: string) {
     return this.alokasiService.getHistori(id);
   }
 
   @ApiOperation({ summary: 'Edit alokasi (otomatis simpan histori)' })
-  @Roles('SATKER', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Patch(':id')
   update(
     @Param('id') id: string,
@@ -88,14 +89,14 @@ export class AlokasiController {
   }
 
   @ApiOperation({ summary: 'Hapus alokasi' })
-  @Roles('SATKER', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Delete(':id')
   remove(@Param('id') id: string) {
     return this.alokasiService.remove(id);
   }
 
   @ApiOperation({ summary: 'Tambah lokasi ke alokasi' })
-  @Roles('SATKER', 'ADMINISTRATOR')
+  @Roles('ADMINISTRATOR')
   @Post(':id/lokasi')
   addLokasi(@Param('id') id: string, @Body() dto: CreateLokasiDto) {
     return this.alokasiService.addLokasi(id, dto);

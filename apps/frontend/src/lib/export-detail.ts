@@ -1,9 +1,11 @@
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
-import autoTable from "jspdf-autotable";
+import autoTable, { type Styles } from "jspdf-autotable";
 import { statusConfig } from "@/components/shared/status-config";
+import { kodeKategori } from "./form-score";
 import type { IsiBaris } from "@/components/proyek/isi-usulan";
-import type { Proyek } from "@/types";
+import { rencanaPaket, roPaket, teksLokasi, teksRo, teksWilayah } from "@/components/proyek/paket-template";
+import type { Paket, Proyek } from "@/types";
 
 /**
  * Export detail proyek (flowchart-export-detail.pdf, keputusan 21 Okt):
@@ -35,74 +37,89 @@ function ringkasan(p: Proyek, pencetak: string): [string, string][] {
   ];
 }
 
-/** Tagging / indikator 1 paket sebagai teks (baris per isian). */
-type TeksPaket = (pk: NonNullable<Proyek["paket"]>[number]) => string;
+/** Isian paket yang bentuknya mengikuti form, sebagai teks (satu baris per isian). */
+type TeksPaket = Record<"isian" | "indikator", (pk: Paket) => string>;
 
-const KEPALA_PAKET = ["Paket", "Kategori", "Tagging", "Aset dan kinerja", "Satker", "KRO/RO", "Indikator RO", "Lokasi RO", "Tahun", "Komponen", "Vol RO", "Vol IRO", "RM", "RMP", "PLN", "SBSN", "KPBU", "Rencana", "Realisasi"];
-const KOLOM_ANGKA = 12; // indeks pertama kolom rupiah (RM)
+const KEPALA_ISIAN = ["Paket", "Kategori", "Satker", "Lokasi", "Tagging dan isian lain", "Aset dan kinerja"];
+const KEPALA_TAHUN = ["Tahun", "KRO/RO", "Indikator RO", "Komponen", "Vol RO", "Vol indikator"];
+const KEPALA_DANA = ["RM", "RMP", "PLN", "SBSN", "KPBU", "Rencana", "Realisasi"];
+type Dana = (number | null)[];
+const volume = (v: unknown, satuan?: string | null) =>
+  v == null ? "–" : `${Number(v).toLocaleString("id-ID", { maximumFractionDigits: 4 })} ${satuan ?? ""}`.trim();
 
-/** Satu baris per paket per tahun rencana; baris terakhir = total. Rupiah = angka (null = "–"). */
-function barisPaket(p: Proyek, namaProvinsi: Record<string, string>, tagging: TeksPaket, indikator: TeksPaket): (string | number | null)[][] {
-  const out: (string | number | null)[][] = [];
-  const total = Array(7).fill(0) as number[];
-  for (const pk of p.paket ?? []) {
-    const rencana = (pk.alokasi ?? []).filter((a) => a.status === "RENCANA").sort((a, b) => a.tahun - b.tahun);
-    // Paket tanpa alokasi tetap tercantum (di layar: "Belum ada alokasi anggaran").
-    if (!rencana.length)
-      out.push([pk.name, pk.kategori?.name ?? "–", tagging(pk) || "–", indikator(pk) || "–", pk.satker?.name ?? "–", pk.ro ? `${pk.ro.kro.code}.${pk.ro.code} ${pk.ro.name}` : "–", "–", "–", "–", "Belum ada alokasi", "–", "–", null, null, null, null, null, null, null]);
-    for (const a of rencana) {
+/** Paket dan rincian tiap tahun rencananya, plus jumlah semuanya. Rupiah = angka, yang kosong null. */
+function isiPaket(p: Proyek, teks: TeksPaket) {
+  const total = KEPALA_DANA.map(() => 0);
+  const paket = (p.paket ?? []).map((pk) => {
+    const isian = [
+      pk.name,
+      pk.kategori ? `${kodeKategori(pk.kategori)} ${pk.kategori.name}` : "",
+      pk.satker?.name ?? "",
+      [teksLokasi(pk), teksWilayah(pk)].filter(Boolean).join("\n"),
+      teks.isian(pk),
+      teks.indikator(pk),
+    ];
+    const rencana = rencanaPaket(pk);
+    const tahun: { rincian: (string | number)[]; dana: Dana }[] = rencana.map((a) => {
       const real = pk.alokasi.find((x) => x.status === "REALISASI" && x.tahun === a.tahun);
-      const ind = pk.indikatorRo?.[0];
-      const dana = SD.map((k) => Number(a[k]) || 0);
-      const nilai = [...dana, Number(a.total), real ? Number(real.total) : null];
-      nilai.forEach((v, i) => (total[i] += v ?? 0));
-      out.push([
-        pk.name,
-        pk.kategori?.name ?? "–",
-        tagging(pk) || "–",
-        indikator(pk) || "–",
-        pk.satker?.name ?? "–",
-        pk.ro ? `${pk.ro.kro.code}.${pk.ro.code} ${pk.ro.name}` : "–",
-        ind ? `${ind.indikatorRo?.nama ?? "–"} (${ind.satuan ?? "–"})` : "–",
-        (pk.lokasiRo ?? []).map((id) => namaProvinsi[id] ?? id).join(", ") || "–",
-        a.tahun,
-        a.komponen ? `${a.komponen.code} ${a.komponen.name} (${a.komponen.jenis === "PENDUKUNG" ? "pendukung" : "utama"})` : "–",
-        a.outputTarget != null ? `${Number(a.outputTarget).toLocaleString("id-ID")} ${pk.ro?.satuan?.name ?? ""}`.trim() : "–",
-        a.outcomeTarget != null ? `${Number(a.outcomeTarget).toLocaleString("id-ID")} ${ind?.satuan ?? ""}`.trim() : "–",
-        ...nilai.map((v, i) => (v == null || (v === 0 && i < 5) ? null : v)),
-      ]);
-    }
-  }
-  if (out.length) out.push(["Total", ...Array(KOLOM_ANGKA - 1).fill(""), ...total.map((v) => v || null)]);
-  return out;
+      const dana = [...SD.map((k) => Number(a[k]) || null), Number(a.total), real ? Number(real.total) : null];
+      dana.forEach((v, i) => (total[i] += v ?? 0));
+      return {
+        rincian: [
+          a.tahun,
+          teksRo(a.ro) || "–",
+          a.indikatorRo?.nama ?? "–",
+          a.komponen ? `${a.komponen.code} ${a.komponen.name} (${a.komponen.jenis === "PENDUKUNG" ? "pendukung" : "utama"})` : "–",
+          volume(a.outputTarget, a.ro?.satuan?.name),
+          volume(a.outcomeTarget, a.satuanIro),
+        ],
+        dana,
+      };
+    });
+    // Paket lama yang belum punya tahun tetap tercantum.
+    if (!rencana.length)
+      tahun.push({ rincian: ["–", roPaket(pk).map(teksRo).join(", ") || "–", "–", "–", "–", "–"], dana: KEPALA_DANA.map(() => null) });
+    return { isian, tahun };
+  });
+  return { paket, total: total.map((v) => v || null) as Dana };
 }
 
 const namaFile = (p: Proyek) =>
   `proyek-${(p.kodeProyek ?? p.projectName).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}-${new Date().toISOString().slice(0, 10)}`;
 
-export function unduhDetailExcel(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<string, string>, tagging: TeksPaket, indikator: TeksPaket, pencetak: string) {
+export function unduhDetailExcel(p: Proyek, isi: IsiBaris[], teks: TeksPaket, pencetak: string) {
   const wb = XLSX.utils.book_new();
 
   const ws1 = XLSX.utils.aoa_to_sheet([["Kolom", "Isi"], ...ringkasan(p, pencetak)]);
   ws1["!cols"] = [{ wch: 18 }, { wch: 70 }];
   XLSX.utils.book_append_sheet(wb, ws1, "Ringkasan");
 
-  const ws2 = XLSX.utils.aoa_to_sheet([["Tab", "Kolom", "Isi", "Jenis"], ...isi.map((b) => [b.tab, b.kolom, b.isi, b.jenis])]);
-  ws2["!cols"] = [{ wch: 22 }, { wch: 40 }, { wch: 70 }, { wch: 10 }];
+  const ws2 = XLSX.utils.aoa_to_sheet([["Tab", "Kolom", "Isi"], ...isi.map((b) => [b.tab, b.kolom, b.isi])]);
+  ws2["!cols"] = [{ wch: 22 }, { wch: 40 }, { wch: 70 }];
   XLSX.utils.book_append_sheet(wb, ws2, "Isi usulan");
 
-  const paket = barisPaket(p, namaProvinsi, tagging, indikator);
+  const { paket, total } = isiPaket(p, teks);
+  const kepala = [...KEPALA_ISIAN, ...KEPALA_TAHUN];
+  const baris = [
+    ...paket.flatMap((x) => x.tahun.map((t) => [...x.isian.map((v) => v || "–"), ...t.rincian, ...t.dana])),
+    ...(paket.length ? [["Total", ...kepala.slice(1).map(() => ""), ...total]] : []),
+  ];
   const ws3 = XLSX.utils.aoa_to_sheet([
-    KEPALA_PAKET.map((k, i) => (i >= KOLOM_ANGKA ? `${k} (Rp)` : k)),
-    ...paket.map((r) => r.map((v) => v ?? "–")),
+    [...kepala, ...KEPALA_DANA.map((k) => `${k} (Rp)`)],
+    ...baris.map((r) => r.map((v) => v ?? "–")),
   ]);
-  ws3["!cols"] = KEPALA_PAKET.map((_, i) => ({ wch: i < 8 ? 26 : i < KOLOM_ANGKA ? 14 : 16 }));
+  ws3["!cols"] = [
+    ...KEPALA_ISIAN.map(() => ({ wch: 28 })),
+    ...[8, 28, 28, 28, 14, 14].map((wch) => ({ wch })),
+    ...KEPALA_DANA.map(() => ({ wch: 18 })),
+  ];
   // Rupiah sebagai angka berformat ribuan (bisa dijumlah di Excel).
-  for (let r = 1; r <= paket.length; r++)
-    for (let c = KOLOM_ANGKA; c < KEPALA_PAKET.length; c++) {
-      const sel = ws3[XLSX.utils.encode_cell({ r, c })];
-      if (sel && typeof sel.v === "number") sel.z = "#,##0";
-    }
+  baris.forEach((_, i) =>
+    KEPALA_DANA.forEach((_, j) => {
+      const sel = ws3[XLSX.utils.encode_cell({ r: i + 1, c: kepala.length + j })];
+      if (typeof sel?.v === "number") sel.z = "#,##0";
+    }),
+  );
   XLSX.utils.book_append_sheet(wb, ws3, "Paket");
 
   XLSX.writeFile(wb, `${namaFile(p)}.xlsx`);
@@ -110,7 +127,7 @@ export function unduhDetailExcel(p: Proyek, isi: IsiBaris[], namaProvinsi: Recor
 
 const ORANYE: [number, number, number] = [178, 75, 10];
 
-export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<string, string>, tagging: TeksPaket, indikator: TeksPaket, pencetak: string) {
+export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], teks: TeksPaket, pencetak: string) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   doc.setFontSize(9);
   doc.setTextColor(100);
@@ -136,7 +153,7 @@ export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<
     autoTable(doc, {
       startY: y,
       head: [[tab, ""]],
-      body: isi.filter((b) => b.tab === tab).map((b) => [b.kolom + (b.jenis === "tambahan" ? " (tambahan)" : ""), b.isi]),
+      body: isi.filter((b) => b.tab === tab).map((b) => [b.kolom, b.isi]),
       styles: { fontSize: 8, cellPadding: 1.6, overflow: "linebreak" },
       headStyles: { fillColor: ORANYE, textColor: 255 },
       columnStyles: { 0: { cellWidth: 62, textColor: 90 } },
@@ -144,25 +161,47 @@ export function unduhDetailPdf(p: Proyek, isi: IsiBaris[], namaProvinsi: Record<
     y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
   }
 
-  // Paket: halaman mendatar, angka penuh.
-  const paket = barisPaket(p, namaProvinsi, tagging, indikator);
+  // Paket: halaman mendatar, angka penuh. Isian paket ditulis sekali, rincian
+  // tiap tahunnya di bawahnya; sumber dana yang tidak dipakai tidak dicetak.
+  const { paket, total } = isiPaket(p, teks);
+  const dipakai = <T,>(dana: T[]) => dana.filter((_, i) => i >= SD.length || total[i]);
+  const angka = (dana: Dana) => dipakai(dana).map((v) => v?.toLocaleString("id-ID") ?? "–");
+  const kepala = [...KEPALA_TAHUN, ...dipakai(KEPALA_DANA)];
+  const lebar = (content: string, styles: Partial<Styles> = {}) => [{ content, colSpan: kepala.length, styles }];
   doc.addPage("a4", "landscape");
   doc.setFontSize(12);
   doc.setTextColor(20);
   doc.text(`Paket · ${p.projectName}`, 14, 14);
   autoTable(doc, {
     startY: 19,
-    head: [KEPALA_PAKET],
-    body: paket.length
-      ? paket.map((r) => r.map((v, i) => (v == null ? "–" : i >= KOLOM_ANGKA && typeof v === "number" ? v.toLocaleString("id-ID") : String(v))))
-      : [["Belum ada paket", ...Array(KEPALA_PAKET.length - 1).fill("")]],
-    styles: { fontSize: 6.5, cellPadding: 1.2, overflow: "linebreak" },
+    head: [kepala],
+    body: paket.flatMap(({ isian: [nama, ...isi], tahun }) => {
+      const rinci = isi
+        .map((v, i) => v && (i === 3 ? v : `${KEPALA_ISIAN[i + 1]}: ${v.replaceAll("\n", i === 2 ? ", " : "; ")}`))
+        .filter(Boolean)
+        .join("\n");
+      return [
+        lebar(nama, { fontStyle: "bold", fontSize: 8, textColor: 20, fillColor: [246, 241, 237] }),
+        ...(rinci ? [lebar(rinci)] : []),
+        ...tahun.map((t) => [...t.rincian, ...angka(t.dana)]),
+      ];
+    }),
+    foot: paket.length
+      ? [[{ content: "Total", colSpan: KEPALA_TAHUN.length }, ...angka(total)]]
+      : [lebar("Belum ada paket", { fontStyle: "normal" })],
+    showFoot: "lastPage",
+    theme: "plain",
+    styles: { fontSize: 7, cellPadding: 1.4, overflow: "linebreak", textColor: 60, lineColor: 225, lineWidth: { bottom: 0.1 } },
     headStyles: { fillColor: ORANYE, textColor: 255 },
+    footStyles: { textColor: 20 },
     columnStyles: Object.fromEntries(
-      KEPALA_PAKET.map((_, i) => [i, i >= KOLOM_ANGKA - 2 ? { halign: "right" as const } : { cellWidth: i < 8 ? 19.5 : "auto" as const }]),
+      kepala.map((_, i) => [
+        i,
+        i === 0 ? { cellWidth: 11 } : i < 4 ? {} : { cellWidth: i < KEPALA_TAHUN.length ? 21 : ("wrap" as const) },
+      ]),
     ),
-    didParseCell: (h) => {
-      if (h.section === "body" && paket.length && h.row.index === paket.length - 1) h.cell.styles.fontStyle = "bold";
+    didParseCell: ({ cell, column }) => {
+      if (column.index >= 4) cell.styles.halign = "right";
     },
   });
 

@@ -5,8 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { cekSaldoKegiatan } from '../saldo-kegiatan/saldo';
 import { cekBolehUbah } from '../proyek/alur-status';
+import { DI_LUAR_CAKUPAN, bolehLihat } from '../proyek/akses';
 import { SUMBER } from '../saldo-kegiatan/saldo';
 import { RealisasiDto } from './dto/realisasi.dto';
 import { selaraskanPeriode } from '../proyek/periode';
@@ -16,63 +16,35 @@ import { RedisService } from '../redis/redis.service';
 import { CreatePaketDto } from './dto/create-paket.dto';
 import { UpdatePaketDto } from './dto/update-paket.dto';
 import {
-  generateKodeProyek,
-  generateKodePaket,
+  kodeProyekBaru,
+  kodePaketBaru,
 } from '../common/kode-generator';
 import { paketFormValueRows } from '../common/form-value-rows';
-import { paketRingkasDb } from '../proyek/form-skor';
 import { cekIndikatorPaket } from '../proyek/indikator';
-import { cekTaggingPaket, denganTambahan, fieldTagging, isianTersimpan, nilaiProyek } from './tagging';
+import {
+  cekPaketDipakai,
+  cekTaggingPaket,
+  denganTambahan,
+  fieldPaket,
+  fieldTagging,
+  isianTersimpan,
+  nilaiProyek,
+} from './tagging';
 import {
   cekAksesPaket,
-  cekIsianPaket,
   cekKategoriKegiatan,
-  cekRoKegiatan,
-  cekSaldo,
+  cekTahunPaket,
+  isiPaket,
   kolomPaket,
   lintasUnit,
-  relasiPaketBaru,
-  ringkasIsian,
   satkerPaket,
-  simpanRelasiPaket,
+  simpanTahunPaket,
+  tahunPaketBaru,
 } from './paket-data';
 
-export const paketDetailInclude = {
+const paketDetailInclude = {
   proyek: { select: { id: true, projectName: true, status: true } },
-  ro: {
-    include: {
-      kro: { include: { kegiatan: { include: { program: true } } } },
-      satuan: true,
-    },
-  },
-  satker: { select: { id: true, name: true } },
-  kategori: true,
-  indikatorRo: {
-    include: { indikatorRo: { include: { satuanList: { include: { satuan: true } } } } },
-    orderBy: { order: 'asc' as const },
-  },
-  formValues: { include: { item: true, option: true } },
-  alokasi: {
-    include: { lokasi: true, komponen: true },
-    orderBy: [{ tahun: 'asc' as const }, { status: 'asc' as const }],
-  },
-  // PKPN/ISP/ISK/Tematik sengaja tidak di-include — pindah ke Proyek (lihat
-  // schema.prisma & CreateProyekDto).
-};
-
-const ringkasInclude = {
-  kategori: true,
-  ro: { select: { satuan: { select: { name: true } } } },
-  indikatorRo: { select: { satuan: true } },
-  alokasi: {
-    select: {
-      status: true,
-      total: true,
-      outputTarget: true,
-      outcomeTarget: true,
-      komponen: { select: { jenis: true } },
-    },
-  },
+  ...isiPaket,
 } satisfies Prisma.PaketInclude;
 
 @Injectable()
@@ -82,29 +54,7 @@ export class PaketService {
     private redis: RedisService,
   ) {}
 
-  // Sama seperti AlokasiService — proyek list/detail di-cache di Redis dan
-  // sebelumnya tidak pernah diinvalidasi dari sini, jadi paket baru/edit
-  // tidak kelihatan di tabel proyek sampai TTL cache habis.
-  private async invalidateProyek(proyekId: string) {
-    await this.redis.del(`proyek:${proyekId}`);
-    await this.redis.delByPrefix('proyek:list:');
-  }
-
-  /** Saldo proyek vs paket lain + paket yang sedang disimpan. */
-  private async cekSaldoProyek(
-    tx: Prisma.TransactionClient,
-    proyek: { id: string; saldoVolumeRo: unknown; saldoVolumeIro: unknown },
-    dto: CreatePaketDto | UpdatePaketDto,
-    kecualiPaketId?: string,
-  ) {
-    const lain = await tx.paket.findMany({
-      where: { proyekId: proyek.id, deletedAt: null, id: kecualiPaketId ? { not: kecualiPaketId } : undefined },
-      include: ringkasInclude,
-    });
-    cekSaldo(proyek, [...lain.flatMap(paketRingkasDb), ...(await ringkasIsian(tx, dto as CreatePaketDto))]);
-  }
-
-  /** Tagging paket wajib ada di isian proyek. */
+  /** Tagging paket wajib ada di isian proyek, atau paket lain di proyek itu. */
   private async cekTagging(
     tx: Prisma.TransactionClient,
     proyek: { id: string; kegiatanId: string | null },
@@ -113,15 +63,16 @@ export class PaketService {
   ) {
     if (!paket.formValues?.length) return;
     const include = { item: true, option: true };
-    const [fields, isian, lama] = await Promise.all([
+    const [fields, isian, lama, sekandung] = await Promise.all([
       fieldTagging(tx, proyek.kegiatanId),
       tx.proyekFormValue.findMany({ where: { proyekId: proyek.id }, include }),
       paketId ? tx.paketFormValue.findMany({ where: { paketId }, include }) : [],
+      tx.paket.findMany({ where: { proyekId: proyek.id, deletedAt: null }, include: { kategori: true } }),
     ]);
     const tersimpan = isianTersimpan(isian);
     await cekTaggingPaket(
       tx,
-      denganTambahan(fields, tersimpan),
+      [...denganTambahan(fields, tersimpan), fieldPaket(sekandung, paketId)],
       nilaiProyek(proyek, tersimpan),
       paket,
       isianTersimpan(lama),
@@ -143,38 +94,32 @@ export class PaketService {
     }
     cekAksesPaket(user, proyek);
     cekBolehUbah(proyek.status);
-    cekIsianPaket(dto);
     const sebelum = await potretProyek(this.prisma, proyek.id);
 
     const result = await this.prisma.$transaction(async (tx) => {
-      await cekRoKegiatan(tx, proyek.kegiatanId, [dto.roId]);
+      await cekTahunPaket(tx, proyek.kegiatanId, dto);
       await cekKategoriKegiatan(tx, proyek.kegiatanId, [dto.kategoriId]);
       await this.cekTagging(tx, proyek, dto);
       await cekIndikatorPaket(tx, proyek.kegiatanId, dto);
       dto.satkerId = await satkerPaket(tx, user, proyek.balaiId, dto.satkerId);
-      await this.cekSaldoProyek(tx, proyek, dto);
-      await cekSaldoKegiatan(tx, proyek.kegiatanId, [], dto.alokasi ?? []);
       // Kode Proyek seharusnya sudah ada dari saat proyek dibuat — fallback
       // generate di sini cuma jaga-jaga untuk data lama sebelum fitur ini ada.
       const kodeProyek =
         proyek.kodeProyek ??
         (await (async () => {
-          const generated = await generateKodeProyek(tx);
-          await tx.proyek.update({
-            where: { id: proyek.id },
-            data: { kodeProyek: generated },
-          });
-          return generated;
+          const [kode] = await kodeProyekBaru(tx);
+          await tx.proyek.update({ where: { id: proyek.id }, data: { kodeProyek: kode } });
+          return kode;
         })());
-      const kodePaket = await generateKodePaket(tx, kodeProyek);
-      const formValues = await paketFormValueRows(tx, dto.roId, dto.formValues);
+      const [[kodePaket]] = await kodePaketBaru(tx, [[kodeProyek, 1]]);
+      const formValues = await paketFormValueRows(tx, proyek.kegiatanId, dto.formValues);
 
       const paket = await tx.paket.create({
         data: {
           proyekId: dto.proyekId,
           kodePaket,
           ...kolomPaket(dto),
-          ...relasiPaketBaru(dto),
+          alokasi: tahunPaketBaru(dto),
           formValues: formValues.length ? { create: formValues } : undefined,
         },
         include: paketDetailInclude,
@@ -183,24 +128,28 @@ export class PaketService {
       return paket;
     });
 
-    await this.invalidateProyek(dto.proyekId);
+    await this.redis.gantiVersi('proyek');
     await catatRiwayat(this.prisma, { proyekId: dto.proyekId, userId: user?.userId, aksi: 'Tambah paket', sebelum });
     return result;
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user?: any) {
     const paket = await this.prisma.paket.findUnique({
       where: { id },
       include: paketDetailInclude,
     });
     if (!paket) throw new NotFoundException('Paket tidak ditemukan');
+    if (user) {
+      const proyek = await this.prisma.proyek.findUniqueOrThrow({ where: { id: paket.proyekId } });
+      if (!bolehLihat(user, proyek)) throw new ForbiddenException(DI_LUAR_CAKUPAN);
+    }
     return paket;
   }
 
   private async paketDanProyek(id: string) {
     const paket = await this.prisma.paket.findUnique({
       where: { id },
-      include: { proyek: true },
+      include: { proyek: true, kategori: true },
     });
     if (!paket || paket.deletedAt) throw new NotFoundException('Paket tidak ditemukan');
     return paket;
@@ -214,13 +163,9 @@ export class PaketService {
     // PATCH sebagian: kolom yang tidak dikirim tetap nilai lama.
     const lama = {
       name: paket.name,
-      roId: paket.roId,
       satkerId: paket.satkerId ?? undefined,
       kategoriId: paket.kategoriId ?? undefined,
       lokasiRo: paket.lokasiRo,
-      tahunMulai: paket.tahunMulai ?? undefined,
-      tahunSelesai: paket.tahunSelesai ?? undefined,
-      lokasiSamaProyek: paket.lokasiSamaProyek,
       tipeKoordinat: paket.tipeKoordinat ?? undefined,
       latitude: paket.latitude ?? undefined,
       longitude: paket.longitude ?? undefined,
@@ -237,29 +182,30 @@ export class PaketService {
     const isian = {
       ...lama,
       ...Object.fromEntries(Object.entries(dto).filter(([, v]) => v !== undefined)),
-    } as UpdatePaketDto & { name: string; roId: string };
-    cekIsianPaket(isian);
+    } as UpdatePaketDto & { name: string };
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      await cekRoKegiatan(tx, paket.proyek.kegiatanId, [isian.roId]);
+      if (dto.alokasi !== undefined) {
+        await cekTahunPaket(tx, paket.proyek.kegiatanId, isian);
+        await this.cekRencanaVsRealisasi(tx, id, dto.alokasi);
+      }
       await cekKategoriKegiatan(tx, paket.proyek.kegiatanId, [isian.kategoriId]);
+      if (paket.kategori?.dokumenTeknis && isian.kategoriId !== paket.kategoriId) {
+        const baru = await tx.kategoriProyek.findUnique({ where: { id: isian.kategoriId || '' } });
+        if (!baru?.dokumenTeknis)
+          await cekPaketDipakai(tx, paket, baru ? 'dipindah ke kategori itu' : 'dikosongkan kategorinya');
+      }
       await this.cekTagging(tx, paket.proyek, isian, id);
       await cekIndikatorPaket(tx, paket.proyek.kegiatanId, isian);
       isian.satkerId = await satkerPaket(tx, user, paket.proyek.balaiId, isian.satkerId);
-      if (dto.alokasi !== undefined) {
-        await this.cekSaldoProyek(tx, paket.proyek, isian, id);
-        await this.cekRencanaVsRealisasi(tx, id, dto.alokasi);
-        const lama = await tx.alokasi.findMany({ where: { paketId: id, status: 'RENCANA' } });
-        await cekSaldoKegiatan(tx, paket.proyek.kegiatanId, lama, dto.alokasi);
-      }
-      await simpanRelasiPaket(tx, id, isian);
+      await simpanTahunPaket(tx, id, isian);
       // formValues tidak dikirim = jangan sentuh isian lama.
       const formValues =
         dto.formValues === undefined
           ? undefined
           : {
               deleteMany: {},
-              create: await paketFormValueRows(tx, isian.roId, dto.formValues),
+              create: await paketFormValueRows(tx, paket.proyek.kegiatanId, dto.formValues),
             };
       const hasil = await tx.paket.update({
         where: { id },
@@ -271,7 +217,7 @@ export class PaketService {
       return hasil;
     });
 
-    await this.invalidateProyek(paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     await catatRiwayat(this.prisma, { proyekId: paket.proyekId, userId: user?.userId, aksi: 'Edit paket', sebelum });
     return updated;
   }
@@ -333,7 +279,7 @@ export class PaketService {
         create: { paketId: id, tahun: dto.tahun, status: 'REALISASI', ...nilai, total },
         update: { ...nilai, total },
       });
-    await this.invalidateProyek(paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     await catatRiwayat(this.prisma, { proyekId: paket.proyekId, userId: user?.userId, aksi: `Realisasi ${dto.tahun}`, sebelum });
     return this.findOne(id);
   }
@@ -342,13 +288,14 @@ export class PaketService {
     const paket = await this.paketDanProyek(id);
     cekAksesPaket(user, paket.proyek, paket.satkerId);
     cekBolehUbah(paket.proyek.status);
+    await cekPaketDipakai(this.prisma, paket, 'dihapus');
     const sebelum = await potretProyek(this.prisma, paket.proyekId);
     // Soft delete, konsisten dengan Proyek.deletedAt
     await this.prisma.$transaction(async (tx) => {
       await tx.paket.update({ where: { id }, data: { deletedAt: new Date() } });
       await selaraskanPeriode(tx, paket.proyekId);
     });
-    await this.invalidateProyek(paket.proyekId);
+    await this.redis.gantiVersi('proyek');
     await catatRiwayat(this.prisma, { proyekId: paket.proyekId, userId: user?.userId, aksi: `Hapus paket ${paket.name}`, sebelum });
     return { message: 'Paket berhasil dihapus' };
   }

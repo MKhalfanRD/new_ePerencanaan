@@ -2,9 +2,8 @@
 
 import type { RincianPilihan } from "@/types";
 import { useEffect } from "react";
-import { Paperclip, Upload } from "lucide-react";
 import { OPTION_SOURCES } from "@/lib/option-sources";
-import { petunjukDiBawah, petunjukPilih } from "@/lib/form-item-width";
+import { petunjukDiBawah, petunjukPilih, type LebarIsian } from "@/lib/form-item-width";
 import {
   SUMBER_RASIO,
   SIMBOL_OPERATOR,
@@ -12,8 +11,11 @@ import {
   kunciStandar,
   type RasioConfig,
 } from "@/lib/form-score";
+import type { KonfigDaftar } from "@/lib/daftar-isian";
+import { DaftarIsian } from "./daftar-isian";
+import { KotakDokumen, type DokumenBaris } from "./kotak-dokumen";
 import { NamaIsian } from "./nama-isian";
-import { PilihanCentang, type DokumenBaris } from "./pilihan-centang";
+import { PilihanCentang } from "./pilihan-centang";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -33,9 +35,9 @@ import {
 
 const NONE = "__FIELD_CONTROL_NONE__";
 
-function FieldLabel({ item }: { item: FieldControlItem }) {
+function FieldLabel({ item, className }: { item: FieldControlItem; className?: string }) {
   return (
-    <Label>
+    <Label className={className}>
       <NamaIsian item={item} />
       {item.required && <span className="text-destructive"> *</span>}
     </Label>
@@ -79,12 +81,16 @@ export interface FieldControlItem {
   tambahSendiri?: boolean;
   lampiran?: boolean;
   subLabels?: Record<string, string> | null;
+  width?: LebarIsian | null;
+  // Isian DAFTAR: kolomnya (lihat lib/daftar-isian.ts).
+  konfig?: KonfigDaftar | null;
 }
 export type FieldControlValue = {
-  // string[] = checkbox multi-pilih; (number|null)[] = [eksisting, pengembangan] indikator.
+  // string[] = checkbox multi-pilih atau id baris DAFTAR; (number|null)[] = [eksisting, pengembangan] indikator.
   value?: string | boolean | number | string[] | (number | null)[];
   note?: string;
-  // Per nilai pilihan centang: nama (pilihan tambahan sendiri) & keterangan.
+  // Per nilai pilihan centang: nama (pilihan tambahan sendiri) & keterangan;
+  // DAFTAR: isi tiap barisnya.
   rincian?: RincianPilihan;
 };
 
@@ -97,8 +103,6 @@ export function FieldControl({
   item,
   value,
   onChange,
-  uploadedFileName,
-  uploading,
   onUpload,
   onRemoveUpload,
   dokumenBaris,
@@ -108,17 +112,13 @@ export function FieldControl({
   item: FieldControlItem;
   value?: FieldControlValue;
   onChange?: (patch: FieldControlValue) => void;
-  // Khusus fieldType UPLOAD — parent (proyek-form-dialog.tsx) yang menyimpan
-  // file itu sendiri (langsung atau ditahan dulu), bukan lewat value/onChange
-  // seperti field lain, supaya tidak nyasar ke formValues/skor evaluasi
-  // (lihat proyek.service.ts hitungEvaluasi — UPLOAD dicek dari
-  // DokumenPendukung, bukan formValues).
-  uploadedFileName?: string | null;
-  uploading?: boolean;
-  // `pilihan` terisi = dokumen milik satu pilihan centang (item.lampiran).
+  // Dokumen disimpan pemanggilnya (langsung atau ditahan dulu), bukan lewat
+  // value/onChange seperti isian lain.
+  // `pilihan` terisi = dokumen milik satu pilihan centang atau baris daftar
+  // (item.lampiran).
   onUpload?: (files: File[], pilihan?: string) => void;
   onRemoveUpload?: (pilihan?: string) => void;
-  dokumenBaris?: (pilihan: string) => DokumenBaris | undefined;
+  dokumenBaris?: (pilihan?: string) => DokumenBaris | undefined;
   sourceRows?: { value: string; label: string }[];
   // Pilihan terkunci (mis. balai akun, kegiatan proyek yang sudah dibuat).
   disabled?: boolean;
@@ -159,7 +159,7 @@ export function FieldControl({
           <p>
             Terpenuhi kalau {SIMBOL_OPERATOR[item.rasio?.operator ?? "<"]}{" "}
             {kunci
-              ? `standar ${kunci.toUpperCase()} di Kategori Paket`
+              ? `standar ${kunci.toUpperCase()} dari kategori paketnya`
               : fmtSkor(item.thresholdValue ?? 0)}
           </p>
         </div>
@@ -237,6 +237,18 @@ export function FieldControl({
           </span>
         </label>
       );
+    case "DAFTAR":
+      return (
+        <DaftarIsian
+          item={item}
+          judul={<FieldLabel item={item} className="font-semibold" />}
+          value={value}
+          onChange={onChange}
+          dokumenBaris={dokumenBaris}
+          onUpload={onUpload}
+          onRemoveUpload={onRemoveUpload}
+        />
+      );
     case "FIELDBOX":
       return (
         <div className="space-y-2">
@@ -252,44 +264,15 @@ export function FieldControl({
       return (
         <div className="space-y-2">
           <FieldLabel item={item} />
-          {uploadedFileName ? (
-            <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
-              <span className="flex items-center gap-1.5 truncate">
-                <Paperclip size={13} className="shrink-0 text-muted-foreground" />
-                {uploadedFileName}
-              </span>
-              {onRemoveUpload && (
-                <button
-                  type="button"
-                  className="shrink-0 text-destructive text-[11px] hover:underline"
-                  onClick={() => onRemoveUpload()}
-                >
-                  Hapus
-                </button>
-              )}
-            </div>
-          ) : (
-            <label className="flex cursor-pointer items-center gap-2 rounded-md border-2 border-dashed px-3 py-3 text-[11px] text-muted-foreground hover:bg-muted/40">
-              {uploading ? (
-                "Mengunggah…"
-              ) : (
-                <>
-                  <Upload size={14} className="shrink-0" />
-                  {item.petunjuk ?? "Klik untuk unggah dokumen"}
-                </>
-              )}
-              <input
-                type="file"
-                className="hidden"
-                disabled={uploading}
-                onChange={(e) => {
-                  const files = Array.from(e.target.files ?? []);
-                  if (files.length) onUpload?.(files);
-                  e.target.value = "";
-                }}
-              />
-            </label>
-          )}
+          <div className="*:h-10">
+            <KotakDokumen
+              teks={item.petunjuk ?? "Klik untuk unggah dokumen"}
+              untuk={item.label}
+              d={dokumenBaris?.()}
+              onUpload={onUpload}
+              onHapus={() => onRemoveUpload?.()}
+            />
+          </div>
         </div>
       );
     case "DATE":

@@ -15,10 +15,19 @@ interface MapPickerProps {
   coordinates?: number[][]; // untuk GARIS/POLIGON
   onPointChange?: (lat: number, lng: number) => void;
   onShapeChange?: (coords: number[][]) => void;
+  /** Gambarnya dihapus. */
+  onClear?: () => void;
   height?: string;
   readOnly?: boolean;
   flyToTrigger?: { lat: number; lng: number } | null;
 }
+
+/** Garis butuh 2 titik, area 3. */
+const MIN_TITIK = { GARIS: 2, POLIGON: 3 };
+const GAYA = {
+  GARIS: { color: "#b24b0a", weight: 3 },
+  POLIGON: { color: "#b24b0a", weight: 2, fillOpacity: 0.2 },
+};
 
 // Default center: Indonesia
 const DEFAULT_CENTER: [number, number] = [-2.5489, 118.0149];
@@ -32,13 +41,13 @@ export function MapPicker({
   coordinates,
   onPointChange,
   onShapeChange,
+  onClear,
   height = "320px",
   readOnly = false,
   flyToTrigger,
 }: MapPickerProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
-  const layerRef = useRef<any>(null);
   const drawnItemsRef = useRef<any>(null);
   const leafletRef = useRef<any>(null);
   // Handler leaflet-draw yang sedang aktif (mode "sedang menggambar"). Perlu
@@ -69,6 +78,17 @@ export function MapPicker({
       (window as any).L = L;
       await import("leaflet-draw");
       if (cancelled || mapRef.current) return;
+      const { polyline, polygon } = (L as any).drawLocal.draw.handlers;
+      polyline.tooltip = {
+        start: "Klik untuk mulai menggambar garis",
+        cont: "Klik untuk melanjutkan",
+        end: "Klik lagi titik terakhir untuk selesai",
+      };
+      polygon.tooltip = {
+        start: "Klik untuk mulai menggambar area",
+        cont: "Klik untuk melanjutkan",
+        end: "Klik titik pertama untuk selesai",
+      };
 
       // Fix icon path issue dengan Leaflet di Next.js
       delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -80,13 +100,9 @@ export function MapPicker({
           "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
       });
 
-      const initialCenter: [number, number] =
-        latitude && longitude ? [latitude, longitude] : DEFAULT_CENTER;
-      const initialZoom = latitude && longitude ? 13 : DEFAULT_ZOOM;
-
       const map = L.map(mapContainerRef.current!, {
-        center: initialCenter,
-        zoom: initialZoom,
+        center: DEFAULT_CENTER,
+        zoom: DEFAULT_ZOOM,
         zoomControl: !readOnly,
         dragging: true,
         scrollWheelZoom: true,
@@ -103,41 +119,6 @@ export function MapPicker({
       leafletRef.current = L;
       mapRef.current = map;
 
-      // Render existing data
-      if (tipeKoordinat === "TITIK" && latitude && longitude) {
-        const marker = L.marker([latitude, longitude], {
-          draggable: !readOnly,
-        });
-        marker.addTo(drawnItems);
-        layerRef.current = marker;
-        if (!readOnly) {
-          marker.on("dragend", (e: any) => {
-            const pos = e.target.getLatLng();
-            onPointChange?.(pos.lat, pos.lng);
-          });
-        }
-      } else if (
-        (tipeKoordinat === "GARIS" || tipeKoordinat === "POLIGON") &&
-        coordinates &&
-        coordinates.length > 0
-      ) {
-        const layer =
-          tipeKoordinat === "GARIS"
-            ? L.polyline(coordinates as any, { color: "#b24b0a", weight: 3 })
-            : L.polygon(coordinates as any, {
-                color: "#b24b0a",
-                weight: 2,
-                fillOpacity: 0.2,
-              });
-        layer.addTo(drawnItems);
-        layerRef.current = layer;
-        map.fitBounds(layer.getBounds());
-      }
-
-      // Binding klik-untuk-TITIK / Draw.Event.CREATED dipindah ke effect
-      // terpisah di bawah (keyed on tipeKoordinat) — supaya kalau user
-      // ganti tab Titik/Garis/Poligon SETELAH peta ini mount, handler-nya
-      // ikut diganti, bukan nyangkut permanen di tipe awal saat mount.
       setIsReady(true);
     })();
 
@@ -150,97 +131,83 @@ export function MapPicker({
     };
   }, []);
 
-  // Bind ulang interaksi peta tiap kali tab Titik/Garis/Poligon berganti.
-  // Sebelumnya binding ini ada di effect init (jalan sekali saat mount) —
-  // akibatnya kalau user ganti tab SETELAH peta terbuka, handler klik lama
-  // (mis. klik-untuk-titik) tetap aktif bersamaan dengan leaflet-draw,
-  // saling menimpa (drawnItems.clearLayers() dari handler lama menghapus
-  // vertex yang baru digambar leaflet-draw di klik berikutnya) — makanya
-  // menggambar garis/poligon kelihatan tidak pernah "jadi", dan tombol
-  // Hapus/Tambah Lokasi kelihatan tidak berubah karena datanya memang
-  // sudah kosong duluan.
+  const pasangTitik = (lat: number, lng: number) => {
+    const marker = leafletRef.current.marker([lat, lng], { draggable: !readOnly });
+    marker.on("dragend", (e: any) => {
+      const pos = e.target.getLatLng();
+      onPointChange?.(pos.lat, pos.lng);
+    });
+    drawnItemsRef.current.clearLayers();
+    marker.addTo(drawnItemsRef.current);
+  };
+
+  // Gambar isi yang ada lalu pasang cara menggambarnya, diulang tiap jenisnya
+  // (titik/garis/area) berganti: cara yang lama dilepas dulu supaya tidak
+  // saling menimpa.
   useEffect(() => {
     const map = mapRef.current;
     const L = leafletRef.current;
     const drawnItems = drawnItemsRef.current;
-    if (!isReady || !map || !L || !drawnItems || readOnly) return;
+    if (!isReady || !map || !L || !drawnItems) return;
 
-    map.off("click");
-    map.off(L.Draw.Event.CREATED);
+    drawnItems.clearLayers();
+    if (tipeKoordinat === "TITIK") {
+      if (latitude != null && longitude != null) {
+        pasangTitik(latitude, longitude);
+        map.setView([latitude, longitude], 13);
+      }
+    } else if ((coordinates?.length ?? 0) >= MIN_TITIK[tipeKoordinat]) {
+      const layer =
+        tipeKoordinat === "GARIS"
+          ? L.polyline(coordinates as any, GAYA.GARIS)
+          : L.polygon(coordinates as any, GAYA.POLIGON);
+      layer.addTo(drawnItems);
+      map.fitBounds(layer.getBounds());
+    }
+    if (readOnly) return;
 
     if (tipeKoordinat === "TITIK") {
       map.on("click", (e: any) => {
-        const { lat, lng } = e.latlng;
-        drawnItems.clearLayers();
-        const marker = L.marker([lat, lng], { draggable: true });
-        marker.addTo(drawnItems);
-        layerRef.current = marker;
-        marker.on("dragend", (ev: any) => {
-          const pos = ev.target.getLatLng();
-          onPointChange?.(pos.lat, pos.lng);
-        });
-        onPointChange?.(lat, lng);
+        pasangTitik(e.latlng.lat, e.latlng.lng);
+        onPointChange?.(e.latlng.lat, e.latlng.lng);
       });
     } else {
+      const simpan = (titik: any[]) =>
+        titik.length >= MIN_TITIK[tipeKoordinat] && onShapeChange?.(titik.map((p) => [p.lat, p.lng]));
+      // Tersimpan tiap titik ditambah, jadi yang belum "diselesaikan" tidak hilang.
+      map.on(L.Draw.Event.DRAWVERTEX, (e: any) =>
+        simpan(e.layers.getLayers().map((m: any) => m.getLatLng())),
+      );
       map.on(L.Draw.Event.CREATED, (e: any) => {
         drawnItems.clearLayers();
-        const layer = e.layer;
-        layer.addTo(drawnItems);
-        layerRef.current = layer;
-        // Handler leaflet-draw men-disable dirinya sendiri begitu satu
-        // bentuk selesai (repeatMode: false, default) — samakan ref-nya.
+        e.layer.addTo(drawnItems);
+        // Handler leaflet-draw mati sendiri begitu satu bentuk selesai.
         drawHandlerRef.current = null;
-
-        const latlngs =
-          tipeKoordinat === "POLIGON"
-            ? layer.getLatLngs()[0]
-            : layer.getLatLngs();
-        const coords = latlngs.map((p: any) => [p.lat, p.lng]);
-        onShapeChange?.(coords);
+        simpan(tipeKoordinat === "POLIGON" ? e.layer.getLatLngs()[0] : e.layer.getLatLngs());
       });
 
-      // Langsung aktifkan mode gambar begitu tab Garis/Poligon dipilih — tidak
-      // ada lagi tombol "Gambar Garis/Poligon" terpisah, tinggal klik di peta.
-      // Hanya untuk lokasi BARU (drawnItems masih kosong) — kalau lagi edit
-      // lokasi yang sudah punya bentuk, jangan langsung masuk mode gambar,
-      // supaya klik di peta tidak tanpa sengaja menimpa data lama.
-      if (drawnItems.getLayers().length === 0) {
-        armDrawing(tipeKoordinat);
-      }
+      // Langsung siap menggambar, kecuali bentuknya sudah ada: klik di peta
+      // tidak boleh menimpanya tanpa sengaja.
+      if (drawnItems.getLayers().length === 0) armDrawing(tipeKoordinat);
     }
 
     return () => {
       map.off("click");
+      map.off(L.Draw.Event.DRAWVERTEX);
       map.off(L.Draw.Event.CREATED);
-      // Matikan handler gambar yang masih aktif SEBELUM tab berganti lagi —
-      // ini yang menghapus vertex/garis bantu setengah-jadi supaya tidak
-      // ikut nempel ke gambar tipe berikutnya.
+      // Buang garis bantu gambar yang belum selesai.
       drawHandlerRef.current?.disable();
       drawHandlerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isReady, tipeKoordinat, readOnly]);
 
+  // Hasil pencarian tempat.
   useEffect(() => {
-    if (!isReady || !mapRef.current || !flyToTrigger || readOnly) return;
-    if (tipeKoordinat !== "TITIK") return;
-
+    if (!isReady || !flyToTrigger || readOnly) return;
     const { lat, lng } = flyToTrigger;
-    mapRef.current.setView([lat, lng], 15);
-
-    (async () => {
-      const L = (await import("leaflet")).default;
-      if (!drawnItemsRef.current) return;
-      drawnItemsRef.current.clearLayers();
-      const marker = L.marker([lat, lng], { draggable: true });
-      marker.addTo(drawnItemsRef.current);
-      layerRef.current = marker;
-      marker.on("dragend", (e: any) => {
-        const pos = e.target.getLatLng();
-        onPointChange?.(pos.lat, pos.lng);
-      });
-      onPointChange?.(lat, lng);
-    })();
+    mapRef.current?.setView([lat, lng], 15);
+    if (tipeKoordinat === "TITIK") pasangTitik(lat, lng);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flyToTrigger]);
 
@@ -266,28 +233,18 @@ export function MapPicker({
     const map = mapRef.current;
     if (!L || !map) return;
     drawHandlerRef.current?.disable();
-    const DrawHandler =
-      type === "GARIS"
-        ? new L.Draw.Polyline(map, { shapeOptions: { color: "#b24b0a", weight: 3 } })
-        : new L.Draw.Polygon(map, {
-            shapeOptions: { color: "#b24b0a", weight: 2, fillOpacity: 0.2 },
-          });
+    const DrawHandler = new L.Draw[type === "GARIS" ? "Polyline" : "Polygon"](map, {
+      shapeOptions: GAYA[type],
+    });
     DrawHandler.enable();
     drawHandlerRef.current = DrawHandler;
   };
 
   const handleClearDrawing = () => {
-    if (drawnItemsRef.current) {
-      drawnItemsRef.current.clearLayers();
-      layerRef.current = null;
-      onShapeChange?.([]);
-    }
-    // Tidak ada lagi tombol "Gambar Garis/Poligon" — Hapus sekaligus
-    // mengaktifkan ulang mode gambar supaya user langsung bisa menggambar
-    // lagi tanpa tombol tambahan.
-    if (tipeKoordinat === "GARIS" || tipeKoordinat === "POLIGON") {
-      armDrawing(tipeKoordinat);
-    }
+    drawnItemsRef.current?.clearLayers();
+    onClear?.();
+    // Langsung siap menggambar lagi.
+    if (tipeKoordinat !== "TITIK") armDrawing(tipeKoordinat);
   };
 
   return (
@@ -298,10 +255,12 @@ export function MapPicker({
             {[
               { value: "TITIK" as const, label: "Titik", icon: MapPin },
               { value: "GARIS" as const, label: "Garis", icon: Spline },
-              { value: "POLIGON" as const, label: "Poligon", icon: Pentagon },
+              { value: "POLIGON" as const, label: "Area", icon: Pentagon },
             ].map((opt) => (
               <button
                 key={opt.value}
+                type="button"
+                aria-pressed={tipeKoordinat === opt.value}
                 onClick={() => onTipeChange(opt.value)}
                 className={cn(
                   "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors",
@@ -316,10 +275,8 @@ export function MapPicker({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {/* Tombol "Gambar Garis/Poligon" dibuang — mode gambar otomatis
-                aktif begitu tab Garis/Poligon dipilih (lihat effect di atas),
-                dan "Hapus" sudah mengaktifkan ulang mode gambar juga. */}
             <Button
+              type="button"
               size="sm"
               variant="outline"
               className="h-8 text-xs"
@@ -328,6 +285,7 @@ export function MapPicker({
               <Trash2 size={13} className="mr-1.5" /> Hapus
             </Button>
             <Button
+              type="button"
               size="sm"
               variant="outline"
               className="h-8 text-xs"
@@ -335,7 +293,7 @@ export function MapPicker({
               disabled={isLocating}
             >
               <Locate size={13} className="mr-1.5" />{" "}
-              {isLocating ? "Mencari..." : "Lokasi Saya"}
+              {isLocating ? "Mencari..." : "Lokasi saya"}
             </Button>
           </div>
         </div>
@@ -347,20 +305,15 @@ export function MapPicker({
         className="w-full rounded-lg border overflow-hidden z-0"
       />
 
-      {!readOnly && tipeKoordinat === "TITIK" && (
+      {!readOnly && (
         <p className="text-xs text-muted-foreground">
-          💡 Klik di peta untuk menentukan titik lokasi, atau geser marker untuk
-          menyesuaikan.
+          {tipeKoordinat === "TITIK"
+            ? "Klik di peta untuk menaruh titik. Titiknya bisa digeser."
+            : tipeKoordinat === "GARIS"
+              ? "Klik titik demi titik di peta. Untuk selesai, klik lagi titik terakhir."
+              : "Klik titik demi titik mengelilingi areanya. Untuk selesai, klik titik pertama."}
         </p>
       )}
-      {!readOnly &&
-        (tipeKoordinat === "GARIS" || tipeKoordinat === "POLIGON") && (
-          <p className="text-xs text-muted-foreground">
-            💡 Klik beberapa titik di peta untuk membentuk{" "}
-            {tipeKoordinat === "GARIS" ? "garis" : "area"}, lalu klik titik
-            pertama lagi (atau dobel-klik) untuk menutupnya.
-          </p>
-        )}
     </div>
   );
 }

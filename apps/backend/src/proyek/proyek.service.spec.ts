@@ -105,7 +105,7 @@ describe('ProyekService', () => {
         'user_1',
       );
 
-      expect(redis.delByPrefix).toHaveBeenCalledWith('proyek:list:');
+      expect(redis.gantiVersi).toHaveBeenCalledWith('proyek');
     });
   });
 
@@ -263,8 +263,7 @@ describe('ProyekService', () => {
 
       await service.approve('proyek_1');
 
-      expect(redis.del).toHaveBeenCalledWith('proyek:proyek_1');
-      expect(redis.delByPrefix).toHaveBeenCalledWith('proyek:list:');
+      expect(redis.gantiVersi).toHaveBeenCalledWith('proyek');
     });
   });
 

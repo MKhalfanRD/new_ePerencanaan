@@ -41,15 +41,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { PEMAKETAN_INTI_KEYS } from "@/components/proyek/paket-template";
+import { bagianPerTahun, KEY_PER_TAHUN, PEMAKETAN_INTI_KEYS } from "@/components/proyek/paket-template";
 import {
   ALWAYS_REQUIRED_BAKU_KEYS,
   BAKU_ITEM_KEYS,
   hanyaTampil,
+  ISIAN_TAMPIL,
   type FormItemNode,
   type FormItemOption,
   type FormTabNode,
 } from "@/components/proyek/proyek-form-dialog";
+import { idBaru, JENIS_KOLOM, type JenisKolom, type KolomDaftar } from "@/lib/daftar-isian";
 import { nilaiKondisi } from "@/lib/form-condition";
 import { LEBAR_ISIAN, lebarIsian, petunjukDiBawah, petunjukPilih } from "@/lib/form-item-width";
 import {
@@ -61,9 +63,11 @@ import {
   SIMBOL_OPERATOR,
   SUMBER_RASIO,
 } from "@/lib/form-score";
-import type { KonfigIndikator } from "@/lib/indikator";
+import { nilaiAkhir, type KonfigIndikator } from "@/lib/indikator";
 import { SOURCE_EDITORS } from "@/lib/option-source-editors";
+import { KEY_TAGGING, JENIS_TAGGING } from "@/lib/tagging-paket";
 import {
+  DAFTAR_PANJANG,
   OPTION_SOURCES,
   SOURCE_OF_BAKU,
   sourceRowsFor,
@@ -85,6 +89,7 @@ import {
 import { NamaEdit } from "./nama-isian";
 import {
   akarDari,
+  BAWAAN,
   JENIS_ISIAN,
   jenisUntuk,
   lanjutanDari,
@@ -103,16 +108,10 @@ const TANPA = "__tanpa__";
 const NOMENKLATUR: Record<string, string> = {
   paketRo: "Mengikuti kegiatan proyek. KRO ikut dari RO yang dipilih.",
   paketIndikatorRo: "Mengikuti RO yang dipilih.",
+  paketKomponen: "Mengikuti RO yang dipilih.",
 };
 // Pilihannya tetap; yang bisa diganti namanya.
-const PILIHAN_TETAP = new Set([
-  "statusStudiLayak",
-  "statusDed",
-  "statusDokumenLingkungan",
-  "statusLarap",
-  "kewenangan",
-  "kebutuhanTanah",
-]);
+const PILIHAN_TETAP = new Set(["kewenangan", "kebutuhanTanah"]);
 
 export interface PanelProps {
   f: FormProyek;
@@ -754,7 +753,13 @@ function PanelBagian({
                   f.lihatPerPaket(v);
                 }}
               />
-              {adaInti && <Kecil>Berisi isian bawaan, jadi tempat mengisinya tetap.</Kecil>}
+              {adaInti && (
+                <Kecil>
+                  {bagianPerTahun(bagian)
+                    ? "Diulang untuk tiap tahun paket, jadi isiannya tetap di bagian ini."
+                    : "Berisi isian bawaan, jadi tempat mengisinya tetap."}
+                </Kecil>
+              )}
             </div>
           )}
           {berkategori && (
@@ -779,7 +784,9 @@ function PanelBagian({
         onHapus={
           adaBawaan ? undefined : () => onHapus("bagian", bagian.id, bagian.label, bagian.items.length)
         }
-        ket={adaBawaan ? "Berisi isian bawaan, jadi hanya bisa disembunyikan." : undefined}
+        ket={
+          adaBawaan && !terkunci ? "Berisi isian bawaan, jadi hanya bisa disembunyikan." : undefined
+        }
       />
     </div>
   );
@@ -801,9 +808,7 @@ function PanelIsian({ lainnya, ...props }: IsianProps & { lainnya: BukaLainnya }
   const berpilihan = item.fieldType === "DROPDOWN" || item.fieldType === "CHECKBOX";
   const tetap = PILIHAN_TETAP.has(item.key);
   const adaPilihan = tetap || !!item.optionSource || (!bawaan && berpilihan);
-  // FKB, FKW, dan MPA dicentang per tahun, bukan ya/tidak.
-  const centangTunggal =
-    item.fieldType === "CHECKBOX" && !centangBanyak(item) && !["fkb", "fkw", "mpa"].includes(item.key);
+  const centangTunggal = item.fieldType === "CHECKBOX" && !centangBanyak(item);
   const berskor = f.tampilSkor && tab.bobot != null;
   const induk = bagian.items.find((p) => p.key === item.conditionItemId);
   const tersembunyiOleh =
@@ -819,7 +824,7 @@ function PanelIsian({ lainnya, ...props }: IsianProps & { lainnya: BukaLainnya }
       <div>
         <Kepala
           judul={item.label}
-          jenis={JENIS_ISIAN[item.fieldType]?.nama ?? item.fieldType}
+          jenis={hanyaTampil(item) && !rasio ? "Terisi otomatis" : (JENIS_ISIAN[item.fieldType]?.nama ?? item.fieldType)}
           onTutup={() => f.pilih(null)}
         >
           {induk && (
@@ -835,22 +840,18 @@ function PanelIsian({ lainnya, ...props }: IsianProps & { lainnya: BukaLainnya }
               label="Petunjuk"
               nilai={item.petunjuk ?? ""}
               placeholder={
-                item.key === "skorEvaluasi"
-                  ? "Menyusul"
-                  : petunjukDiBawah(item)
-                    ? "Boleh dikosongkan"
-                    : item.fieldType === "DROPDOWN"
-                      ? petunjukPilih({ label: item.label })
-                      : item.fieldType === "UPLOAD"
-                        ? "Klik untuk unggah dokumen"
-                        : "Contoh isian, boleh dikosongkan"
+                ISIAN_TAMPIL[item.key]?.petunjuk ??
+                (petunjukDiBawah(item)
+                  ? "Boleh dikosongkan"
+                  : item.fieldType === "DROPDOWN"
+                    ? petunjukPilih({ label: item.label })
+                    : item.fieldType === "UPLOAD"
+                      ? "Klik untuk unggah dokumen"
+                      : "Contoh isian, boleh dikosongkan")
               }
               ket={
-                item.key === "skorEvaluasi"
-                  ? "Tampil selama skor belum ditampilkan."
-                  : petunjukDiBawah(item)
-                    ? "Tampil kecil di bawah isian ini."
-                    : undefined
+                ISIAN_TAMPIL[item.key]?.ket ??
+                (petunjukDiBawah(item) ? "Tampil kecil di bawah isian ini." : undefined)
               }
               onSimpan={(v) => ubah({ petunjuk: v || null })}
             />
@@ -899,6 +900,7 @@ function PanelIsian({ lainnya, ...props }: IsianProps & { lainnya: BukaLainnya }
       {(adaPilihan || centangTunggal || NOMENKLATUR[item.key]) && (
         <AturPilihan {...props} bobot={bobot} berskor={berskor} />
       )}
+      {item.fieldType === "DAFTAR" && <AturKolom {...props} ubah={ubah} />}
       {item.fieldType === "CHECKBOX" && centangBanyak(item) && tab.key !== "pemaketan" && (
         <Blok>
           <Saklar
@@ -913,6 +915,26 @@ function PanelIsian({ lainnya, ...props }: IsianProps & { lainnya: BukaLainnya }
             nilai={!!item.lampiran}
             onUbah={(v) => ubah({ lampiran: v })}
           />
+        </Blok>
+      )}
+      {(!bawaan || item.tagging) && tab.key !== "pemaketan" && JENIS_TAGGING.includes(item.fieldType) && (
+        <Blok>
+          <Pilih
+            label="Muncul di tagging paket"
+            nilai={item.tagging ?? TANPA}
+            onUbah={(v) => ubah({ tagging: v === TANPA ? null : v })}
+          >
+            <SelectItem value={TANPA}>Tidak</SelectItem>
+            {f.tabs
+              .flatMap((t) => t.sections.flatMap((s) => s.items))
+              .filter((i) => KEY_TAGGING.includes(i.key))
+              .map((i) => (
+                <SelectItem key={i.key} value={i.key}>
+                  Di {i.label}
+                </SelectItem>
+              ))}
+          </Pilih>
+          {item.tagging && <Kecil>Yang diisi di sini jadi pilihan saat mengisi paket.</Kecil>}
         </Blok>
       )}
       <AturLainnya {...props} lainnya={lainnya} lebar={lebarDiLainnya && !induk ? lebar : null} ubah={ubah} />
@@ -933,13 +955,13 @@ function Lebar({ item, onUbah }: { item: FormItemNode; onUbah: (v: keyof typeof 
   return (
     <fieldset>
       <legend className="mb-1.5 text-xs font-medium">Lebar</legend>
-      <div className="grid grid-cols-4 gap-2">
-        {(Object.keys(LEBAR_ISIAN) as (keyof typeof LEBAR_ISIAN)[]).map((v, i) => (
+      <div className="grid grid-cols-5 gap-1.5">
+        {(Object.keys(LEBAR_ISIAN) as (keyof typeof LEBAR_ISIAN)[]).map((v) => (
           <label
             key={v}
             title={LEBAR_ISIAN[v].label}
             className={cn(
-              "flex h-9 cursor-pointer items-center gap-0.5 rounded-lg border px-2.5 transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring",
+              "flex h-9 cursor-pointer items-center gap-0.5 rounded-lg border px-2 transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring",
               v === kini ? "border-primary" : "border-input hover:border-primary/45",
             )}
           >
@@ -951,7 +973,7 @@ function Lebar({ item, onUbah }: { item: FormItemNode; onUbah: (v: keyof typeof 
               checked={v === kini}
               onChange={() => onUbah(v)}
             />
-            {Array.from({ length: i + 1 }, (_, n) => (
+            {Array.from({ length: LEBAR_ISIAN[v].bagi }, (_, n) => (
               <span
                 key={n}
                 aria-hidden
@@ -970,12 +992,135 @@ function Lebar({ item, onUbah }: { item: FormItemNode; onUbah: (v: keyof typeof 
 
 type Ubah = { ubah: (data: Partial<FormItemNode>) => void };
 
+/** Kolom tabel isian "Daftar". Kolom pertama selalu nama barisnya. */
+function AturKolom({ item, ubah }: IsianProps & Ubah) {
+  const kolom = item.konfig?.kolom ?? [];
+  const simpan = (baru: KolomDaftar[]) => ubah({ konfig: { kolom: baru } });
+  const ganti = (key: string, patch: Partial<KolomDaftar>) =>
+    simpan(kolom.map((k) => (k.key === key ? { ...k, ...patch } : k)));
+  const pindah = (i: number, arah: -1 | 1) => {
+    const baru = [...kolom];
+    [baru[i], baru[i + arah]] = [baru[i + arah], baru[i]];
+    simpan(baru);
+  };
+  const tambah = (label: string) =>
+    label.trim() && simpan([...kolom, { key: idBaru(), label: label.trim().slice(0, 100), jenis: "TEKS" }]);
+  const BARIS = "gap-2.5 px-2.5 py-2";
+
+  return (
+    <Blok>
+      <h3 className="text-sm font-semibold">Kolom</h3>
+      <ul className="border-t">
+        {kolom.map((k, i) => {
+          const sembunyi = k.aktif === false;
+          return (
+            <li key={k.key} className="flex min-h-10 items-center gap-1 border-b py-1">
+              <span className={cn("min-w-0 flex-1 text-sm", sembunyi && "text-muted-foreground")}>
+                <NamaEdit nama={k.label} potong maxLength={100} onSimpan={(label) => ganti(k.key, { label })} />
+              </span>
+              {sembunyi && <EyeOff size={14} aria-label="Disembunyikan" className="shrink-0 text-muted-foreground" />}
+              {i === 0 ? (
+                <span className="px-2 text-xs text-muted-foreground">Selalu ada</span>
+              ) : (
+                <>
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button size="sm" variant="ghost" className="shrink-0" aria-label={`Jenis kolom ${k.label}`}>
+                        {JENIS_KOLOM[k.jenis].nama} <ChevronDown className="text-muted-foreground" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-52 p-1.5">
+                      {(Object.keys(JENIS_KOLOM) as JenisKolom[]).map((j) => (
+                        <DropdownMenuCheckboxItem
+                          key={j}
+                          className="py-1.5"
+                          checked={j === k.jenis}
+                          onCheckedChange={() => j !== k.jenis && ganti(k.key, { jenis: j })}
+                        >
+                          {JENIS_KOLOM[j].nama}
+                          <span className="ml-auto text-xs text-muted-foreground">{JENIS_KOLOM[j].contoh}</span>
+                        </DropdownMenuCheckboxItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="shrink-0 text-muted-foreground"
+                        aria-label={`Tindakan untuk kolom ${k.label}`}
+                      >
+                        <Ellipsis />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-52 p-1.5">
+                      <DropdownMenuItem className={BARIS} disabled={i === 1} onSelect={() => pindah(i, -1)}>
+                        <ArrowUp className="text-muted-foreground" /> Naikkan
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className={BARIS}
+                        disabled={i === kolom.length - 1}
+                        onSelect={() => pindah(i, 1)}
+                      >
+                        <ArrowDown className="text-muted-foreground" /> Turunkan
+                      </DropdownMenuItem>
+                      <DropdownMenuItem className={BARIS} onSelect={() => ganti(k.key, { aktif: sembunyi })}>
+                        {sembunyi ? (
+                          <Eye className="text-muted-foreground" />
+                        ) : (
+                          <EyeOff className="text-muted-foreground" />
+                        )}
+                        {sembunyi ? "Tampilkan" : "Sembunyikan"}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        variant="destructive"
+                        className={BARIS}
+                        onSelect={() => simpan(kolom.filter((x) => x.key !== k.key))}
+                      >
+                        <Trash2 /> Hapus
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <Input
+        data-fokus={`pilihan-${item.id}`}
+        className="h-9"
+        aria-label="Kolom baru"
+        placeholder="Tulis nama kolom, lalu Enter"
+        maxLength={100}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          tambah(e.currentTarget.value);
+          e.currentTarget.value = "";
+        }}
+      />
+      <Saklar
+        judul="Dokumen di setiap baris"
+        ket="Menambah kolom untuk mengunggah dokumen"
+        nilai={!!item.lampiran}
+        onUbah={(v) => ubah({ lampiran: v })}
+      />
+    </Blok>
+  );
+}
+
 function AturIndikator({ f, item, pilihanDari, ubah }: IsianProps & Ubah) {
   const cfg = item.indikator ?? {};
   const atur = (patch: KonfigIndikator) => ubah({ indikator: { ...cfg, ...patch } });
   return (
     <>
-      <Kotak label="Satuan" nilai={cfg.satuan ?? ""} onSimpan={(v) => v && atur({ satuan: v })} />
+      <Kotak
+        label="Satuan"
+        nilai={cfg.satuan ?? ""}
+        placeholder="Boleh dikosongkan"
+        onSimpan={(satuan) => atur({ satuan })}
+      />
       <PilihKategori
         label="Diisi oleh paket"
         ket={
@@ -988,14 +1133,20 @@ function AturIndikator({ f, item, pilihanDari, ubah }: IsianProps & Ubah) {
         onUbah={(kategori) => atur({ kategori })}
       />
       {!!cfg.kategori?.length && (
-        <Pilih
-          label="Kalau ada beberapa paket"
-          nilai={cfg.gabung ?? "JUMLAH"}
-          onUbah={(v) => atur({ gabung: v as KonfigIndikator["gabung"] })}
-        >
-          <SelectItem value="JUMLAH">Dijumlahkan</SelectItem>
-          <SelectItem value="PROYEK">Angka akhirnya diisi di proyek</SelectItem>
-        </Pilih>
+        <div className="space-y-1.5">
+          <Pilih
+            label="Angka totalnya"
+            nilai={cfg.gabung ?? "JUMLAH"}
+            onUbah={(v) => atur({ gabung: v as KonfigIndikator["gabung"] })}
+          >
+            <SelectItem value="JUMLAH">Eksisting dan semua paket dijumlahkan</SelectItem>
+            <SelectItem value="AKHIR">Nilai dari paket paling akhir</SelectItem>
+            <SelectItem value="PROYEK">Tambahannya diisi di proyek</SelectItem>
+          </Pilih>
+          {cfg.gabung === "AKHIR" && (
+            <Kecil>Dipakai paket yang tahunnya paling akhir. Cocok untuk persen dan indeks.</Kecil>
+          )}
+        </div>
       )}
     </>
   );
@@ -1025,7 +1176,7 @@ function AturRasio({ item, ubah, onKelola }: IsianProps & Ubah) {
       {cfg.pembilang && cfg.pembilang === cfg.penyebut && (
         <Kecil warn>Yang dibagi dan pembaginya sama, jadi hasilnya selalu 1.</Kecil>
       )}
-      {(cfg.pembilang === "A" || cfg.penyebut === "A") && (
+      {!kunci && (cfg.pembilang === "A" || cfg.penyebut === "A") && (
         <Pilih label="Anggaran dihitung dalam" nilai={cfg.satuan ?? "juta"} onUbah={(v) => atur({ satuan: v })}>
           {Object.entries(SATUAN_RP).map(([v, s]) => (
             <SelectItem key={v} value={v}>
@@ -1065,7 +1216,7 @@ function AturRasio({ item, ubah, onKelola }: IsianProps & Ubah) {
       </Pilih>
       {kunci && (
         <KotakSumber
-          teks={`Angka standar ${kunci.toUpperCase()} diisi di tiap kategori paket`}
+          teks={`Nilai dan satuan standar ${kunci.toUpperCase()} diisi di tiap kategori paket`}
           onKelola={() => onKelola("kategoriProyek")}
         />
       )}
@@ -1092,7 +1243,10 @@ const calonInduk = (f: FormProyek, item: FormItemNode, sumber: string | null | u
     t.sections.flatMap((s) =>
       s.items
         .filter((i) => i.id !== item.id && sumberField(i) === parent)
-        .map((i) => ({ key: i.key, label: `${i.label} · ${t.label}` })),
+        .map((i) => ({
+          key: i.key,
+          label: `${i.label}${KEY_PER_TAHUN.has(i.key) ? " tahun pertama" : ""} · ${t.label}`,
+        })),
     ),
   );
 };
@@ -1126,6 +1280,13 @@ function AturPilihan({
   const master = item.optionSource
     ? sourceRowsFor(item.key, item.optionSource, sourceData[item.optionSource] ?? [])
     : [];
+  // Yang ikut kegiatan dihitung untuk kegiatan ini saja, sama dengan di form.
+  const jumlah =
+    item.optionSource && def?.rowsBy
+      ? def.parent === "kegiatan"
+        ? def.rowsBy(sourceData[item.optionSource] ?? [], kegiatanId).length
+        : 0
+      : master.length;
   const baris: BarisPilihan[] = !item.optionSource
     ? item.options.map((o) => ({ value: o.value, label: o.label, opsi: o }))
     : [
@@ -1281,7 +1442,7 @@ function AturPilihan({
           {sumber || tetap || diketik ? "Pilihan" : "Isian lanjutan"}
         </h3>
         <span className="text-xs text-muted-foreground">
-          {diketik ? "Diketik sendiri" : tetap ? "Pilihan bawaan" : master.length > 0 && `${master.length} pilihan`}
+          {diketik ? "Diketik sendiri" : tetap ? "Pilihan bawaan" : jumlah > 0 && `${jumlah} pilihan`}
         </span>
       </div>
 
@@ -1426,11 +1587,11 @@ function DaftarBertingkat({
   const baris = parent === "kegiatan" ? semua(sumber) : semua(parent);
   return (
     <div className="space-y-1.5">
-      <Kecil>
-        {parent === "kegiatan"
-          ? `${baris.length} pilihan`
-          : `${NAMA_SUMBER[sumber]} per ${NAMA_SUMBER[parent]}`}
-      </Kecil>
+      {parent !== "kegiatan" && (
+        <Kecil>
+          {NAMA_SUMBER[sumber]} per {NAMA_SUMBER[parent]}
+        </Kecil>
+      )}
       <ul className="max-h-96 divide-y overflow-y-auto border-y text-sm">
         {baris.map((r) => {
           if (parent === "kegiatan")
@@ -1492,7 +1653,10 @@ function AturLainnya({
     .map((t) => ({
       tab: t,
       bagian: t.sections.filter(
-        (s) => s.id === bagian.id || (t.id === tab.id ? !inti || !!s.perPaket === !!bagian.perPaket : !s.perPaket),
+        (s) =>
+          s.id === bagian.id ||
+          (bagianPerTahun(s) === bagianPerTahun(bagian) &&
+            (t.id === tab.id ? !inti || !!s.perPaket === !!bagian.perPaket : !s.perPaket)),
       ),
     }))
     .filter((t) => t.bagian.length);
@@ -1509,7 +1673,9 @@ function AturLainnya({
   const nilaiSyarat = nilaiKondisi(item.conditionValue);
   const pilihanSyarat = induk ? pilihanDari(induk) : [];
 
-  const teksKecil = teksBagian(item);
+  const { cari, ...teksLain } = teksBagian(item);
+  const teksKecil: Record<string, string> =
+    cari && pilihanDari(item).length > DAFTAR_PANJANG ? { cari, ...teksLain } : teksLain;
   const isi = [
     lebar && "lebar",
     indikator(item) && "kolom eksisting, cara menghitung total",
@@ -1532,12 +1698,14 @@ function AturLainnya({
             nilai={!cfg.tanpaEksisting}
             onUbah={(v) => ubah({ indikator: { ...cfg, tanpaEksisting: !v } })}
           />
-          <Saklar
-            judul="Angka dari paket mengurangi"
-            ket="Total = eksisting dikurangi angka dari paket"
-            nilai={!!cfg.turun}
-            onUbah={(v) => ubah({ indikator: { ...cfg, turun: v } })}
-          />
+          {!nilaiAkhir(cfg) && (
+            <Saklar
+              judul="Angka dari paket mengurangi"
+              ket="Total = eksisting dikurangi angka dari paket"
+              nilai={!!cfg.turun}
+              onUbah={(v) => ubah({ indikator: { ...cfg, turun: v } })}
+            />
+          )}
         </>
       )}
       {!induk && (
@@ -1571,6 +1739,7 @@ function AturLainnya({
               ...(!["DROPDOWN", "CHECKBOX"].includes(v) && item.optionSource
                 ? { optionSource: null, optionParentKey: null }
                 : {}),
+              ...(v === "DAFTAR" && !item.konfig ? BAWAAN.DAFTAR : {}),
             })
           }
         >

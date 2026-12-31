@@ -81,15 +81,14 @@ export class SaldoKegiatanService {
     });
   }
 
-  /** Saldo & pemakaian 1 kegiatan per tahun — panel Tetapkan saldo & form paket.
-   * `kecualiProyek`: pemakaian proyek itu tidak dihitung (form menjumlah paketnya sendiri). */
-  async perTahun(user: any, kegiatanId: string, dari: number, sampai: number, kecualiProyek?: string) {
+  /** Saldo & pemakaian 1 kegiatan per tahun (panel Tetapkan saldo, Pemeriksaan). */
+  async perTahun(user: any, kegiatanId: string, dari: number, sampai: number) {
     this.cekLingkup(user, kegiatanId);
     if (!(dari <= sampai) || sampai - dari > 20) throw new BadRequestException('Rentang tahun tidak valid');
     const tahun = Array.from({ length: sampai - dari + 1 }, (_, i) => dari + i);
     const [saldo, pakai] = await Promise.all([
       this.prisma.saldoKegiatan.findMany({ where: { kegiatanId, tahun: { in: tahun } } }),
-      pemakaianKegiatan(this.prisma, kegiatanId, tahun, kecualiProyek),
+      pemakaianKegiatan(this.prisma, kegiatanId, tahun),
     ]);
     const s = new Map(saldo.map((x) => [x.tahun, x]));
     return tahun.map((t) => ({ tahun: t, saldo: keluar(s.get(t)) ?? null, terpakai: pakai.get(t) ?? NOL }));

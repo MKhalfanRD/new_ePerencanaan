@@ -3,7 +3,7 @@ import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 
 import { ROLES_KEY } from '../decorators/roles.decorator';
-import { roleEfektif } from '../role';
+import { izinRole } from '../role';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -30,9 +30,6 @@ export class RolesGuard implements CanActivate {
 
     // Role turunan (mis. OPERATOR_7691) lolos lewat baseRole-nya (SATKER),
     // lalu tetap disaring per kegiatan di ProyekService.
-    return (
-      requiredRoles.includes(user?.role) ||
-      requiredRoles.includes(roleEfektif(user) as string)
-    );
+    return izinRole(user).some((r) => !!r && requiredRoles.includes(r));
   }
 }

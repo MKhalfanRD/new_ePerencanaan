@@ -1,7 +1,9 @@
 import {
   Controller,
+  Get,
   Post,
   Body,
+  Query,
   UseGuards,
   UseInterceptors,
   UploadedFile,
@@ -29,6 +31,19 @@ import { CommitImportDto } from './dto/import.dto';
 export class ImportController {
   constructor(private readonly importService: ImportService) {}
 
+  @ApiOperation({ summary: 'Kolom template Excel sesuai Form Proyek satu kegiatan' })
+  @Roles('ADMINISTRATOR', 'SATKER')
+  @Get('template')
+  template(@Query('kegiatanId') kegiatanId: string | undefined, @CurrentUser() user: any) {
+    return this.importService.template(kegiatanId, user);
+  }
+
+  @ApiOperation({ summary: 'Isi file Export Excel: semua proyek yang boleh dilihat akun ini' })
+  @Get('export')
+  export(@CurrentUser() user: any) {
+    return this.importService.export(user);
+  }
+
   @ApiOperation({ summary: 'Preview hasil parsing Excel & cek mapping balai' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -39,7 +54,7 @@ export class ImportController {
   })
   @Roles('ADMINISTRATOR', 'SATKER')
   @Post('preview')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }))
   async preview(
     @UploadedFile() file: Express.Multer.File,
     @CurrentUser() user: any,

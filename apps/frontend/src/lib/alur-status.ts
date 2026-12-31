@@ -15,6 +15,26 @@ export const adalahAdmin = (u: Akun) => punyaRole(u, "ADMINISTRATOR");
 export const adalahPemeriksa = (u: Akun) => punyaRole(u, "VERIFICATOR", "OPERATOR");
 export const adalahPengisi = (u: Akun) => punyaRole(u, "SATKER", "ADMINISTRATOR");
 
+/** Boleh mengubah isi proyek yang bisa ia lihat; sama dengan bolehUbah di
+ * backend/src/proyek/akses.ts. */
+export const bolehUbahProyek = (u: User | null | undefined, p: Pick<Proyek, "createdBy" | "balai">) =>
+  adalahPengisi(u) &&
+  (punyaRole(u, "ADMINISTRATOR", "PEMBINA") ||
+    p.createdBy.id === u?.id ||
+    (!!u?.balaiId && !u.satkerId && p.balai.id === u.balaiId));
+/** Akun Satker cuma mengubah paketnya sendiri, kalau proyek mengizinkan. Tanpa
+ * satkerId = menambah paket. Sama dengan cekAksesPaket di backend. */
+export const bolehUbahPaket = (
+  u: User | null | undefined,
+  p: Pick<Proyek, "createdBy" | "balai" | "satkerBolehUbahPaket">,
+  satkerId?: string | null,
+) =>
+  !u?.satkerId || adalahAdmin(u)
+    ? bolehUbahProyek(u, p)
+    : adalahPengisi(u) &&
+      p.satkerBolehUbahPaket !== false &&
+      (satkerId === undefined || satkerId === u.satkerId);
+
 export type AksiPemeriksaan = "AJUKAN" | "SESUAI" | "REVISI" | "SETUJU" | "KEMBALIKAN";
 export interface JejakPemeriksaan {
   aksi: AksiPemeriksaan;

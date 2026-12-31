@@ -37,10 +37,9 @@ export class SaldoKegiatanController {
     @Param('kegiatanId') kegiatanId: string,
     @Query('dari', ParseIntPipe) dari: number,
     @Query('sampai', ParseIntPipe) sampai: number,
-    @Query('kecualiProyek') kecualiProyek: string | undefined,
     @CurrentUser() user: any,
   ) {
-    return this.service.perTahun(user, kegiatanId, dari, sampai, kecualiProyek || undefined);
+    return this.service.perTahun(user, kegiatanId, dari, sampai);
   }
 
   @ApiOperation({ summary: 'Tetapkan saldo kegiatan per tahun (Admin / Super Admin)' })

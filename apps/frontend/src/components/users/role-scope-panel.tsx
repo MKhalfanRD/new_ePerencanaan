@@ -59,8 +59,9 @@ interface Role {
  */
 const BASE_ROLES = [
   { code: "ADMINISTRATOR", label: "Administrator — kelola semua, setujui proyek" },
-  { code: "VERIFICATOR", label: "Verifikator — lihat semua proyek dalam cakupannya" },
-  { code: "SATKER", label: "Satuan Kerja — buat & edit proyek sendiri" },
+  { code: "PEMBINA", label: "Pembina — isi & periksa semua proyek di satu kegiatan" },
+  { code: "VERIFICATOR", label: "Verifikator — lihat & periksa semua proyek dalam cakupannya" },
+  { code: "SATKER", label: "Satuan Kerja — buat & edit proyek sendiri atau proyek balainya" },
   { code: "OPERATOR", label: "Operator" },
   { code: "MONITORING", label: "Monitoring" },
   { code: "READONLY", label: "Read Only" },
@@ -72,6 +73,9 @@ const BASE_ROLES = [
  * satu kegiatan. Backend menolaknya juga; ini supaya UI-nya jelas.
  */
 const ROLE_SISTEM = ["SUPER_ADMIN", "ADMINISTRATOR"];
+
+/** Pembina selalu menangani satu kegiatan (dijaga juga di server). */
+const adalahPembina = (r: { code?: string; baseRole?: string | null }) => (r.baseRole || r.code) === "PEMBINA";
 
 /** Sentinel "tidak dibatasi" — Radix Select tidak menerima value string kosong. */
 const ALL = "__ALL__";
@@ -228,10 +232,10 @@ export function RoleScopePanel() {
           )}
         />
         <span className="text-sm font-semibold">Role &amp; cakupan kegiatan</span>
-        <span className="text-xs text-muted-foreground">
+        <span className="text-xs text-muted-foreground max-sm:hidden">
           Batasi role agar hanya menangani satu kegiatan
         </span>
-        <span className="ml-auto text-xs text-muted-foreground">
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">
           {roles.length} role
         </span>
       </button>
@@ -333,9 +337,11 @@ export function RoleScopePanel() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value={ALL}>
-                            — Semua kegiatan (tidak dibatasi) —
-                          </SelectItem>
+                          {!adalahPembina(role) && (
+                            <SelectItem value={ALL}>
+                              — Semua kegiatan (tidak dibatasi) —
+                            </SelectItem>
+                          )}
                           {kegiatan.map((k) => (
                             <SelectItem key={k.id} value={k.id}>
                               {k.code} — {k.name}
@@ -418,20 +424,25 @@ export function RoleScopePanel() {
               </p>
             </div>
             <div className="space-y-2">
-              <Label>Cakupan Kegiatan</Label>
+              <Label>
+                Cakupan Kegiatan{" "}
+                {adalahPembina(baru) && <span className="text-destructive">*</span>}
+              </Label>
               <Select
-                value={baru.kegiatanId || ALL}
+                value={baru.kegiatanId || (adalahPembina(baru) ? "" : ALL)}
                 onValueChange={(v) =>
                   setBaru({ ...baru, kegiatanId: v === ALL ? "" : v })
                 }
               >
                 <SelectTrigger className="h-10 w-full text-sm">
-                  <SelectValue />
+                  <SelectValue placeholder="Pilih kegiatan" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={ALL}>
-                    — Semua kegiatan (tidak dibatasi) —
-                  </SelectItem>
+                  {!adalahPembina(baru) && (
+                    <SelectItem value={ALL}>
+                      — Semua kegiatan (tidak dibatasi) —
+                    </SelectItem>
+                  )}
                   {kegiatan.map((k) => (
                     <SelectItem key={k.id} value={k.id}>
                       {k.code} — {k.name}
@@ -447,7 +458,12 @@ export function RoleScopePanel() {
             </Button>
             <Button
               onClick={tambahRole}
-              disabled={menyimpan || !baru.code.trim() || !baru.name.trim()}
+              disabled={
+                menyimpan ||
+                !baru.code.trim() ||
+                !baru.name.trim() ||
+                (adalahPembina(baru) && !baru.kegiatanId)
+              }
             >
               {menyimpan && <Loader2 size={14} className="mr-2 animate-spin" />}
               Tambah

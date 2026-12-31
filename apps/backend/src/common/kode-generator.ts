@@ -1,45 +1,43 @@
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 
-type Tx = Prisma.TransactionClient | PrismaClient;
-
-/**
- * Kode Proyek: PR + tahun 2 digit + nomor urut 4 digit, mis. "PR260001".
- * Nomor urut global per tahun, diambil dari kode terbesar yang sudah ada
- * (bukan COUNT, supaya proyek yang terlanjur dihapus tidak membuat nomor
- * dipakai ulang).
- */
-export async function generateKodeProyek(tx: Tx): Promise<string> {
-  const yy = String(new Date().getFullYear() % 100).padStart(2, '0');
-  const prefix = `PR${yy}`;
-  const last = await tx.proyek.findFirst({
-    where: { kodeProyek: { startsWith: prefix } },
-    orderBy: { kodeProyek: 'desc' },
-    select: { kodeProyek: true },
-  });
-  const lastSeq = last?.kodeProyek
-    ? parseInt(last.kodeProyek.slice(prefix.length), 10) || 0
-    : 0;
-  return `${prefix}${String(lastSeq + 1).padStart(4, '0')}`;
-}
+type Tx = Prisma.TransactionClient;
 
 /**
- * Kode Paket: PA + (tahun+nomor urut proyek dari Kode Proyek-nya, 6 digit)
- * + nomor urut paket 4 digit, mis. proyek "PR260001" -> paket pertama
- * "PA2600010001", paket kedua "PA2600010002".
+ * Kode berikutnya untuk tiap awalan: awalan + nomor urut 4 angka, melanjutkan
+ * nomor terbesar (bukan COUNT, supaya nomor yang dihapus tidak dipakai ulang).
+ * Kode dari file Import yang bentuknya lain tidak ikut dihitung.
+ *
+ * Yang menyimpan bersamaan menunggu giliran supaya nomornya tidak kembar.
+ * Berlaku sampai transaksi selesai: buat kode & simpan datanya di transaksi
+ * yang sama.
  */
-export async function generateKodePaket(
-  tx: Tx,
-  kodeProyek: string,
-): Promise<string> {
-  const proyekPart = kodeProyek.slice(2); // buang prefix "PR"
-  const prefix = `PA${proyekPart}`;
-  const last = await tx.paket.findFirst({
-    where: { kodePaket: { startsWith: prefix } },
-    orderBy: { kodePaket: 'desc' },
-    select: { kodePaket: true },
+async function kodeBerikutnya(tx: Tx, tabel: 'proyek' | 'paket', minta: [awalan: string, n: number][]) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'kode:' + tabel}))`;
+  const kolom = Prisma.raw(tabel === 'proyek' ? 't."kodeProyek"' : 't."kodePaket"');
+  // Lebih dari 9.999 proyek setahun = 5 angka; paket per proyek selalu 4.
+  const bentuk = tabel === 'proyek' ? '^[0-9]{4,5}$' : '^[0-9]{4}$';
+  const nomor = Prisma.sql`substr(${kolom}, length(a.awalan) + 1)`;
+  const terakhir = await tx.$queryRaw<{ awalan: string; akhir: number }[]>`
+    SELECT a.awalan, (
+      SELECT COALESCE(MAX(${nomor}::int), 0)::int FROM ${Prisma.raw(tabel)} t
+      WHERE ${kolom} BETWEEN a.awalan || '0000' AND a.awalan || '99999' -- supaya lewat indeks
+        AND starts_with(${kolom}, a.awalan) AND ${nomor} ~ ${bentuk}
+    ) AS akhir
+    FROM unnest(${minta.map(([awalan]) => awalan)}::text[]) AS a(awalan)`;
+  return minta.map(([awalan, n]) => {
+    const { akhir } = terakhir.find((t) => t.awalan === awalan)!;
+    return Array.from({ length: n }, (_, i) => awalan + String(akhir + 1 + i).padStart(4, '0'));
   });
-  const lastSeq = last?.kodePaket
-    ? parseInt(last.kodePaket.slice(prefix.length), 10) || 0
-    : 0;
-  return `${prefix}${String(lastSeq + 1).padStart(4, '0')}`;
 }
+
+/** `n` Kode Proyek: PR + tahun 2 angka + nomor urut, mis. "PR260001". */
+export async function kodeProyekBaru(tx: Tx, n = 1): Promise<string[]> {
+  if (!n) return [];
+  const [kode] = await kodeBerikutnya(tx, 'proyek', [[`PR${String(new Date().getFullYear() % 100).padStart(2, '0')}`, n]]);
+  return kode;
+}
+
+/** Kode Paket tiap proyek: PA + angka Kode Proyek-nya + nomor urut, mis. paket
+ * pertama proyek "PR260001" = "PA2600010001". */
+export const kodePaketBaru = (tx: Tx, minta: [kodeProyek: string, n: number][]): Promise<string[][]> =>
+  kodeBerikutnya(tx, 'paket', minta.map(([kode, n]) => [`PA${kode.slice(2)}`, n]));

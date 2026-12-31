@@ -2,18 +2,19 @@ import type { FormItemNode, FormTabNode } from "@/components/proyek/proyek-form-
 import type { FormValuesMap } from "@/components/proyek/paket-template";
 
 /**
- * Field INDIKATOR (tab Aset dan Kinerja). Volume pengembangan diisi di paket
- * yang kategorinya cocok; proyek mengisi [eksisting, pengembangan] dan
- * pengembangan proyek hanya dipakai kalau indikatornya tidak dijumlah dari
- * paket. Validasi server: backend src/proyek/indikator.ts.
+ * Field INDIKATOR (tab Aset dan Kinerja). Angkanya diisi di paket yang
+ * kategorinya cocok; proyek mengisi [eksisting, tambahan] dan tambahan proyek
+ * hanya dipakai kalau indikatornya tidak diambil dari paket. Validasi server:
+ * backend src/proyek/indikator.ts.
  */
 export interface KonfigIndikator {
   satuan?: string;
   /** Kode Kategori Paket yang mengisi indikator ini; kosong = diisi di proyek saja. */
   kategori?: string[];
-  gabung?: "JUMLAH" | "PROYEK";
+  /** AKHIR = totalnya nilai dari paket paling akhir; PROYEK = tambahannya diketik di proyek. */
+  gabung?: "JUMLAH" | "AKHIR" | "PROYEK";
   tanpaEksisting?: boolean;
-  /** Pengembangan mengurangi eksisting (mis. luas terdampak banjir). */
+  /** Angka dari paket mengurangi eksisting (mis. luas terdampak banjir). */
   turun?: boolean;
 }
 export type IsianIndikator = (number | null)[];
@@ -22,6 +23,8 @@ export interface PaketIndikator {
   name: string;
   /** Kode kategori paket. */
   kode?: string;
+  /** Tahun terakhir paket, penentu nilai akhir yang dipakai. */
+  tahun?: number;
   formValues: FormValuesMap;
 }
 
@@ -31,9 +34,14 @@ export const angkaIndikator = (n: number) =>
 export const cocokKategori = (item: FormItemNode, kode: string | undefined) =>
   !!kode && !!item.indikator?.kategori?.includes(kode);
 
-/** Pengembangan diketik di proyek (bukan jumlah dari paket). */
+/** Tambahannya diketik di proyek (bukan dari paket). */
 export const pengembanganDiProyek = (cfg: KonfigIndikator | null | undefined) =>
   cfg?.gabung === "PROYEK" || !cfg?.kategori?.length;
+/** Totalnya langsung nilai dari paket paling akhir, bukan penjumlahan (persen, indeks). */
+export const nilaiAkhir = (cfg: KonfigIndikator | null | undefined) =>
+  cfg?.gabung === "AKHIR" && !!cfg.kategori?.length;
+export const tahunTerakhir = (alokasi: { tahun: number }[]) =>
+  alokasi.length ? Math.max(...alokasi.map((a) => a.tahun)) : undefined;
 
 /** Indikator aktif di tab Aset dan Kinerja. */
 export const itemIndikator = (tabs: FormTabNode[] | undefined): FormItemNode[] =>
@@ -47,9 +55,20 @@ export function hitungIndikator(item: FormItemNode, isian: unknown, paket: Paket
   const [eks, pgb] = Array.isArray(isian) ? (isian as IsianIndikator) : [null, null];
   const dariPaket = paket.flatMap((p) => {
     const v = p.formValues[item.key]?.value;
-    return typeof v === "number" && cocokKategori(item, p.kode) ? [{ name: p.name, nilai: v }] : [];
+    return typeof v === "number" && cocokKategori(item, p.kode)
+      ? [{ name: p.name, tahun: p.tahun, nilai: v }]
+      : [];
   });
   const eksisting = cfg?.tanpaEksisting ? null : (eks ?? null);
+  if (nilaiAkhir(cfg)) {
+    // Tahunnya sama: paket yang lebih bawah di daftar.
+    const akhir = dariPaket.reduce<(typeof dariPaket)[number] | null>(
+      (a, b) => (a && (a.tahun ?? 0) > (b.tahun ?? 0) ? a : b),
+      null,
+    );
+    const pengembangan = akhir?.nilai ?? null;
+    return { eksisting, pengembangan, total: pengembangan ?? eksisting, dariPaket, tahun: akhir?.tahun };
+  }
   const pengembangan = pengembanganDiProyek(cfg)
     ? (pgb ?? null)
     : dariPaket.length
@@ -59,7 +78,7 @@ export function hitungIndikator(item: FormItemNode, isian: unknown, paket: Paket
     eksisting == null && pengembangan == null
       ? null
       : (eksisting ?? 0) + (cfg?.turun ? -1 : 1) * (pengembangan ?? 0);
-  return { eksisting, pengembangan, total, dariPaket };
+  return { eksisting, pengembangan, total, dariPaket, tahun: undefined };
 }
 
 /** Tampil di proyek: ada paket berkategori cocok, diisi di proyek saja, atau sudah terisi. */

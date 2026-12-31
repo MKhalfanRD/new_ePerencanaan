@@ -31,6 +31,13 @@ interface OptionSourceDef {
 
 const byIdName = (data: any[]) =>
   data.map((r) => ({ value: String(r.id), label: r.name }));
+const byKode = (data: any[]) =>
+  data.map((r) => ({ value: String(r.id), label: `${r.code} ${r.name}` }));
+// Sasaran Program milik program kegiatan itu, Sasaran Kegiatan milik kegiatannya.
+const spKegiatan = (d: any[], id: string) =>
+  d.filter((sp) => sp.program?.kegiatan?.some((k: any) => k.id === id));
+const skKegiatan = (d: any[], id: string) => d.filter((sk) => sk.kegiatanId === id);
+const indikatorDari = (d: any[]) => d.flatMap((s) => byIdName(s.indikator ?? []));
 const satuanDari = (s?: { id: string; name: string } | null): SourceRow[] =>
   s ? [{ value: s.id, label: s.name }] : [];
 
@@ -76,21 +83,52 @@ export const OPTION_SOURCES: Record<string, OptionSourceDef> = {
     endpoint: "/master/tagging-dinamis",
     rows: byIdName,
   },
+  prioritasNasional: {
+    label: "Prioritas Nasional (PN)",
+    endpoint: "/master/prioritas-nasional",
+    editor: "kegiatanPrioritas",
+    rows: byKode,
+  },
+  programPrioritas: {
+    label: "Program Prioritas (PP)",
+    endpoint: "/master/program-prioritas",
+    editor: "kegiatanPrioritas",
+    rows: byKode,
+  },
   kegiatanPrioritas: {
-    label: "PN / PP / KP",
+    label: "Kegiatan Prioritas (KP)",
     endpoint: "/master/kegiatan-prioritas",
-    rows: (d) =>
-      d.map((k) => ({ value: k.id, label: `${k.code} — ${k.name}` })),
+    rows: byKode,
+  },
+  sasaranProgram: {
+    label: "Sasaran Program (ikut kegiatan)",
+    endpoint: "/master/sasaran-program",
+    editor: "isp",
+    parent: "kegiatan",
+    rows: byIdName,
+    rowsBy: (d, id) => byIdName(spKegiatan(d, id)),
   },
   isp: {
-    label: "Indikator Sasaran Program (ISP)",
+    label: "Indikator Sasaran Program (ikut kegiatan)",
     endpoint: "/master/sasaran-program",
-    rows: (d) => d.flatMap((sp) => byIdName(sp.indikator ?? [])),
+    parent: "kegiatan",
+    rows: indikatorDari,
+    rowsBy: (d, id) => indikatorDari(spKegiatan(d, id)),
+  },
+  sasaranKegiatan: {
+    label: "Sasaran Kegiatan (ikut kegiatan)",
+    endpoint: "/master/sasaran-kegiatan",
+    editor: "isk",
+    parent: "kegiatan",
+    rows: byIdName,
+    rowsBy: (d, id) => byIdName(skKegiatan(d, id)),
   },
   isk: {
-    label: "Indikator Sasaran Kegiatan (ISK)",
+    label: "Indikator Sasaran Kegiatan (ikut kegiatan)",
     endpoint: "/master/sasaran-kegiatan",
-    rows: (d) => d.flatMap((sk) => byIdName(sk.indikator ?? [])),
+    parent: "kegiatan",
+    rows: indikatorDari,
+    rowsBy: (d, id) => indikatorDari(skKegiatan(d, id)),
   },
   satuan: { label: "Satuan", endpoint: "/master/satuan", rows: byIdName },
   // Kategori paket per kegiatan — value = kode (tetap walau nama diubah).
@@ -161,13 +199,14 @@ export const OPTION_SOURCES: Record<string, OptionSourceDef> = {
         satuanDari(s.satuan),
       ),
   },
+  provinsi: { label: "Provinsi", endpoint: "/master/provinsi", rows: byIdName },
   // Data referensi wilayah administratif (BPS) — tidak dikelola di aplikasi.
   wilayah: { label: "Wilayah Administratif (BPS)" },
 };
 
 // Field bawaan yang kolomnya menyimpan NAMA, bukan id (lihat Proyek di
 // schema.prisma) — value opsi skornya ikut nama.
-const VALUE_BY_NAME = new Set(["sumberUsulanProyek", "taggingDinamis"]);
+const VALUE_BY_NAME = new Set(["sumberUsulanProyek"]);
 
 /** Baris sumber utk item tertentu (value = nilai yang disimpan field). */
 export function sourceRowsFor(itemKey: string, source: string, data: any[]) {
@@ -181,13 +220,15 @@ export function sourceRowsFor(itemKey: string, source: string, data: any[]) {
 /**
  * Pilihan field ber-sumber utk form user. undefined = data sumber belum
  * dimuat (jangan dianggap kosong). Sumber bertingkat disaring dari nilai
- * field induknya (`lookup(optionParentKey)`) atau kegiatan proyek.
+ * field induknya (`lookup(optionParentKey)`) atau kegiatan proyek; `dipilih`
+ * = nilai tersimpan yang tetap terbaca walau di luar saringan itu.
  */
 export function rowsForItem(
   item: { key: string; optionSource?: string | null; optionParentKey?: string | null },
   data: Record<string, any[]>,
   lookup: (key: string) => unknown,
   kegiatanId?: string | null,
+  dipilih?: unknown,
 ): SourceRow[] | undefined {
   if (!item.optionSource) return undefined;
   const d = data[item.optionSource];
@@ -200,7 +241,11 @@ export function rowsForItem(
       : item.optionParentKey
         ? lookup(item.optionParentKey)
         : undefined;
-  return induk ? def.rowsBy(d, String(induk)) : [];
+  const rows = induk ? def.rowsBy(d, String(induk)) : [];
+  if (!def.rows || dipilih == null) return rows;
+  const luar = new Set([dipilih].flat().map(String));
+  for (const r of rows) luar.delete(r.value);
+  return luar.size ? [...rows, ...def.rows(d).filter((r) => luar.has(r.value))] : rows;
 }
 
 /** Data mentah tiap sumber yang dipakai (sekali fetch per sumber).
@@ -213,44 +258,52 @@ export function useSourceData(sources: (string | null | undefined)[], refreshTok
     .join(",");
   useEffect(() => {
     if (!keys) return;
+    let batal = false;
     const list = keys.split(",");
-    Promise.all(list.map((s) => api.get(OPTION_SOURCES[s].endpoint!)))
-      .then((res) =>
-        setData(Object.fromEntries(list.map((s, i) => [s, res[i].data]))),
-      )
-      .catch(() => {});
+    // Yang gagal dimuat tetap tercatat, isinya undefined.
+    Promise.all(
+      list.map((s) => api.get(OPTION_SOURCES[s].endpoint!).then((r) => r.data, () => undefined)),
+    ).then((res) => {
+      if (!batal) setData(Object.fromEntries(list.map((s, i) => [s, res[i]])));
+    });
+    return () => {
+      batal = true;
+    };
   }, [keys, refreshToken]);
   return data;
+}
+/** Semua sumber sudah selesai dimuat; `gagal` = ada yang tidak berhasil. */
+export function statusSumber(sources: (string | null | undefined)[], data: Record<string, any[]>) {
+  const perlu = sources.filter((s): s is string => !!s && !!OPTION_SOURCES[s]?.endpoint);
+  return { siap: perlu.every((s) => s in data), gagal: perlu.some((s) => s in data && !data[s]) };
 }
 
 /**
  * Label bagian dalam field gabungan (FormItem.subLabels) — default di sini,
  * admin bisa ganti per template dari kanvas.
  */
-const TAHUN = { tahun: "Tahun" };
-const SUB_LABEL_DEFAULTS: Record<string, Record<string, string>> = {
-  kegiatanPrioritasId: {
-    pn: "Prioritas Nasional (PN)",
-    pp: "Program Prioritas (PP)",
-    kp: "Kegiatan Prioritas (KP)",
-  },
-  indikatorSasaranProgramId: { sp: "Sasaran Program (SP)" },
-  indikatorSasaranKegiatanId: { sk: "Sasaran Kegiatan (SK)" },
-  provinceId: {
-    province: "Provinsi",
-    city: "Kota/Kabupaten",
-    district: "Kecamatan",
-    village: "Desa/Kelurahan",
-  },
-  statusStudiLayak: TAHUN,
-  statusDed: TAHUN,
-  statusDokumenLingkungan: TAHUN,
-  statusLarap: TAHUN,
+const WILAYAH = {
+  province: "Provinsi",
+  city: "Kota/Kabupaten",
+  district: "Kecamatan",
+  village: "Desa/Kelurahan",
 };
+const SUB_LABEL_DEFAULTS: Record<string, Record<string, string>> = {
+  provinceId: WILAYAH,
+  paketLokasi: WILAYAH,
+  paketRo: { kro: "KRO" },
+};
+/** Nama tiap tingkat wilayah untuk CascadingWilayah. */
+export const labelWilayah = (item: IsianBerlabel) =>
+  Object.fromEntries(Object.keys(WILAYAH).map((k) => [k, subLabel(item, k)])) as typeof WILAYAH;
+
+/** Centang dengan pilihan lebih dari ini punya kotak pencarian. */
+export const DAFTAR_PANJANG = 8;
 
 interface IsianBerlabel {
   key: string;
   label: string;
+  fieldType?: string;
   subLabels?: Record<string, string> | null;
   tambahSendiri?: boolean;
   lampiran?: boolean;
@@ -258,8 +311,13 @@ interface IsianBerlabel {
 /** Teks kecil di dalam 1 isian yang bisa diganti admin: { bagian: teks bawaan }. */
 export const teksBagian = (item: IsianBerlabel): Record<string, string> => ({
   ...SUB_LABEL_DEFAULTS[item.key],
-  ...(item.tambahSendiri && { tambah: `Tulis ${namaBiasa(item.label)} lain` }),
-  ...(item.lampiran && { keterangan: "Tulis keterangan", dokumen: "Unggah dokumen" }),
+  ...(item.fieldType === "DAFTAR"
+    ? { tambah: "Tambah", ...(item.lampiran && { kolomDokumen: "Dokumen", dokumen: "Unggah dokumen" }) }
+    : {
+        ...(item.fieldType === "CHECKBOX" && { cari: "Cari pilihan" }),
+        ...(item.tambahSendiri && { tambah: `Tulis ${namaBiasa(item.label)} lain` }),
+        ...(item.lampiran && { keterangan: "Tulis keterangan", dokumen: "Unggah dokumen" }),
+      }),
 });
 
 export const subLabel = (item: IsianBerlabel, part: string) =>
